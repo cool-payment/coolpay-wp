@@ -121,7 +121,14 @@ vendor/bin/phpcs                 # WordPress-Extra + PHPCompatibilityWP (PHP 7.4
 bin/build-zip.sh                 # dist/coolpay-for-woocommerce-<versi>.zip
 ```
 
-Uji end-to-end (Playwright) ada di folder `e2e/` dan berjalan terhadap situs WordPress lokal serta sandbox CoolPay.
+Uji end-to-end (Playwright) ada di folder `e2e/` dan berjalan terhadap situs WordPress lokal serta sandbox CoolPay:
+
+```bash
+cd e2e && npm ci
+npx playwright test        # berurutan, satu worker; sekitar 12 menit karena menunggu sesi 10 menit kedaluwarsa
+```
+
+Yang dibutuhkan: situs di `WP_SITE_URL` (bawaan `http://localhost:8081`) dengan plugin aktif, wp-cli di `WP_CLI`, serta file rahasia `secrets/wp.env` (key merchant uji dan login dashboard) dan `secrets/wp-admin.env` (login wp-admin) di `COOLPAY_LAB_DIR`. Screenshot disimpan di `SCREENSHOT_DIR`.
 
 Untuk pengembangan, alamat API dan popup bisa diarahkan ke server lain lewat konstanta di `wp-config.php` (tidak tampil di halaman pengaturan):
 
