@@ -1,4 +1,4 @@
-import { expect, type Browser, type BrowserContext, type FrameLocator, type Page } from '@playwright/test';
+import { expect, type Browser, type BrowserContext, type FrameLocator, type Page, type Request } from '@playwright/test';
 import { admin, shot, SITE_URL } from './env';
 
 export const CUSTOMER = {
@@ -33,11 +33,41 @@ export async function fillBlockCheckout(page: Page): Promise<void> {
 }
 
 /**
- * Places the order in the Checkout block. The block ignores a click while it is still saving the address (it sends
- * the cart update first), so wait until the page is quiet before clicking.
+ * Waits until the Checkout block has pushed the typed address to the cart: no Store API request for `quietMs`.
+ * The block sends the address after a short debounce; a "Lakukan Pemesanan" click that lands before that push
+ * stays on "processing" without sending the order (WooCommerce behaviour, seen with fast automated typing).
  */
+async function waitForStoreApiQuiet(page: Page, quietMs = 2500): Promise<void> {
+  let inflight = 0;
+  let last = Date.now();
+  const isStoreApi = (url: string) => url.includes('/wc/store/v1/');
+  const started = (r: Request) => {
+    if (isStoreApi(r.url())) {
+      inflight++;
+      last = Date.now();
+    }
+  };
+  const ended = (r: Request) => {
+    if (isStoreApi(r.url())) {
+      inflight = Math.max(0, inflight - 1);
+      last = Date.now();
+    }
+  };
+  page.on('request', started);
+  page.on('requestfinished', ended);
+  page.on('requestfailed', ended);
+  try {
+    await expect.poll(() => inflight === 0 && Date.now() - last >= quietMs, { timeout: 30_000, intervals: [250] }).toBe(true);
+  } finally {
+    page.off('request', started);
+    page.off('requestfinished', ended);
+    page.off('requestfailed', ended);
+  }
+}
+
+/** Places the order in the Checkout block once the address is saved, and returns the order ID. */
 export async function placeBlockOrder(page: Page): Promise<number> {
-  await page.waitForLoadState('networkidle');
+  await waitForStoreApiQuiet(page);
   await page.getByRole('button', { name: 'Lakukan Pemesanan' }).click();
   await page.waitForURL(/order-pay/);
   const match = /order-pay\/(\d+)/.exec(page.url());
