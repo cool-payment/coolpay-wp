@@ -1,0 +1,64 @@
+/**
+ * CoolPay settings page: "Test connection" and copying the callback URL.
+ */
+( function () {
+	'use strict';
+
+	var config = window.coolpayWcAdmin;
+	if ( ! config ) {
+		return;
+	}
+	var strings = config.strings || {};
+
+	var button = document.getElementById( 'coolpay-wc-test-connection' );
+	var result = document.getElementById( 'coolpay-wc-test-result' );
+	if ( button && result ) {
+		button.addEventListener( 'click', function () {
+			var keyField = document.getElementById( config.keyField );
+			var body = new window.FormData();
+			body.append( 'action', config.action );
+			body.append( 'nonce', config.nonce );
+			body.append( 'secret_key', keyField ? keyField.value : '' );
+
+			button.disabled = true;
+			result.className = 'coolpay-wc-test-result is-busy';
+			result.textContent = strings.testing;
+
+			window
+				.fetch( config.ajaxUrl, { method: 'POST', credentials: 'same-origin', body: body } )
+				.then( function ( response ) {
+					return response.json();
+				} )
+				.then( function ( json ) {
+					var ok = json && json.success;
+					result.className = 'coolpay-wc-test-result ' + ( ok ? 'is-ok' : 'is-error' );
+					result.textContent = ( json && json.data && json.data.message ) || strings.failed;
+				} )
+				.catch( function () {
+					result.className = 'coolpay-wc-test-result is-error';
+					result.textContent = strings.failed;
+				} )
+				.then( function () {
+					button.disabled = false;
+				} );
+		} );
+	}
+
+	Array.prototype.forEach.call( document.querySelectorAll( '.coolpay-wc-copy' ), function ( copy ) {
+		copy.addEventListener( 'click', function () {
+			var input = document.getElementById( copy.getAttribute( 'data-target' ) );
+			if ( ! input ) {
+				return;
+			}
+			input.select();
+			var done = function () {
+				copy.textContent = strings.copied;
+			};
+			if ( window.navigator.clipboard && window.navigator.clipboard.writeText ) {
+				window.navigator.clipboard.writeText( input.value ).then( done, function () {} );
+			} else if ( document.execCommand && document.execCommand( 'copy' ) ) {
+				done();
+			}
+		} );
+	} );
+} )();

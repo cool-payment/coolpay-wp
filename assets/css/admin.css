@@ -1,0 +1,28 @@
+/* CoolPay for WooCommerce: settings page. */
+.coolpay-wc-callback-url {
+	width: 28em;
+	max-width: 100%;
+	font-family: monospace;
+}
+
+.coolpay-wc-saved-secret {
+	margin: 0.4em 0 0;
+	color: #50575e;
+}
+
+.coolpay-wc-test-result {
+	display: inline-block;
+	margin-left: 0.75em;
+	vertical-align: middle;
+	max-width: 40em;
+}
+
+.coolpay-wc-test-result.is-ok {
+	color: #1e7a34;
+	font-weight: 600;
+}
+
+.coolpay-wc-test-result.is-error {
+	color: #b32d2e;
+	font-weight: 600;
+}

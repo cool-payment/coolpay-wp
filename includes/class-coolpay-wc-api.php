@@ -1,0 +1,161 @@
+<?php
+/**
+ * CoolPay API access for the plugin.
+ *
+ * @package CoolPay_For_WooCommerce
+ */
+
+defined( 'ABSPATH' ) || exit;
+
+use CoolPay\Client;
+use CoolPay\Exception\ApiErrorException;
+use CoolPay\Exception\AuthenticationException;
+use CoolPay\Exception\CoolPayException;
+use CoolPay\Exception\NetworkException;
+use CoolPay\Exception\PermissionException;
+use CoolPay\Exception\RateLimitException;
+use CoolPay\Exception\ServerException;
+
+/**
+ * Builds the CoolPay client from the settings and keeps the payment method list in a transient.
+ */
+final class CoolPay_WC_Api {
+
+	/** Seconds the payment method list is cached. */
+	const METHODS_TTL = 3600;
+
+	/**
+	 * A CoolPay client for the saved key (or the given one).
+	 *
+	 * @param string|null $secret_key Key; the saved key when null.
+	 * @return Client
+	 * @throws InvalidArgumentException When the key is missing or malformed.
+	 */
+	public static function client( $secret_key = null ) {
+		$key = null === $secret_key ? CoolPay_WC_Settings::secret_key() : trim( (string) $secret_key );
+		return new Client(
+			$key,
+			array(
+				'base_url'        => CoolPay_WC_Settings::api_base(),
+				'timeout'         => 20,
+				'connect_timeout' => 10,
+				'max_retries'     => 2,
+				'transport'       => new CoolPay_WC_WP_Transport(),
+				'app_info'        => self::app_info(),
+			)
+		);
+	}
+
+	/**
+	 * The app info sent in the User-Agent: `CoolPay-WooCommerce/<version> (WordPress x; WooCommerce y; PHP z)`.
+	 *
+	 * @return array
+	 */
+	public static function app_info() {
+		$wc_version = defined( 'WC_VERSION' ) ? WC_VERSION : 'unknown';
+		return array(
+			'name'     => 'CoolPay-WooCommerce',
+			'version'  => COOLPAY_WC_VERSION,
+			'platform' => sprintf( 'WordPress %s; WooCommerce %s', get_bloginfo( 'version' ), $wc_version ),
+		);
+	}
+
+	/**
+	 * The payment methods of the account (`items` of GET /v1/payment-methods), cached for an hour per key.
+	 *
+	 * @param bool        $refresh    Skip the cache.
+	 * @param string|null $secret_key Key; the saved key when null.
+	 * @return array List of methods (code, name, group, min_amount, max_amount, available).
+	 * @throws CoolPayException|InvalidArgumentException When the list cannot be read.
+	 */
+	public static function payment_methods( $refresh = false, $secret_key = null ) {
+		$key       = null === $secret_key ? CoolPay_WC_Settings::secret_key() : trim( (string) $secret_key );
+		$transient = 'coolpay_wc_methods_' . substr( hash( 'sha256', CoolPay_WC_Settings::api_base() . '|' . $key ), 0, 16 );
+		if ( ! $refresh ) {
+			$cached = get_transient( $transient );
+			if ( is_array( $cached ) ) {
+				return $cached;
+			}
+		}
+		$response = self::client( $key )->paymentMethods->all();
+		$methods  = array();
+		foreach ( (array) ( $response['items'] ?? array() ) as $item ) {
+			if ( ! is_array( $item ) || empty( $item['code'] ) ) {
+				continue;
+			}
+			$methods[] = array(
+				'code'       => (string) $item['code'],
+				'name'       => (string) ( $item['name'] ?? $item['code'] ),
+				'group'      => (string) ( $item['group'] ?? '' ),
+				'min_amount' => (int) ( $item['min_amount'] ?? 0 ),
+				'max_amount' => (int) ( $item['max_amount'] ?? 0 ),
+				'available'  => ! isset( $item['available'] ) || (bool) $item['available'],
+			);
+		}
+		set_transient( $transient, $methods, self::METHODS_TTL );
+		return $methods;
+	}
+
+	/**
+	 * The display name of a method code (`VA_BCA` or `va_bca`) from the cached list, or the code itself.
+	 *
+	 * @param string $code Method code.
+	 * @return string
+	 */
+	public static function method_name( $code ) {
+		$code = strtolower( (string) $code );
+		if ( '' === $code ) {
+			return '';
+		}
+		$transient = 'coolpay_wc_methods_' . substr( hash( 'sha256', CoolPay_WC_Settings::api_base() . '|' . CoolPay_WC_Settings::secret_key() ), 0, 16 );
+		$cached    = get_transient( $transient );
+		if ( is_array( $cached ) ) {
+			foreach ( $cached as $method ) {
+				if ( isset( $method['code'] ) && strtolower( $method['code'] ) === $code ) {
+					$name = (string) $method['name'];
+					return strtoupper( $name ) === strtoupper( $code ) ? $name : $name . ' (' . strtoupper( $code ) . ')';
+				}
+			}
+		}
+		return strtoupper( $code );
+	}
+
+	/**
+	 * A message for the shop admin about an API error, in plain words.
+	 *
+	 * @param Throwable $error Error.
+	 * @return string
+	 */
+	public static function admin_message( $error ) {
+		if ( $error instanceof InvalidArgumentException ) {
+			return __( 'The secret key is not valid. Copy the secret key (cp_test_sk_ or cp_live_sk_) again from the CoolPay dashboard, menu Integration.', 'coolpay-for-woocommerce' );
+		}
+		if ( $error instanceof AuthenticationException ) {
+			return __( 'CoolPay does not recognise this secret key. It may have been rotated: copy the current secret key from the CoolPay dashboard, menu Integration.', 'coolpay-for-woocommerce' );
+		}
+		if ( $error instanceof PermissionException ) {
+			if ( 'live_mode_unavailable' === $error->getErrorCode() ) {
+				return __( 'Live mode is not open for your account yet. Use a test key (cp_test_sk_) for now.', 'coolpay-for-woocommerce' );
+			}
+			$details = $error->getDetails();
+			if ( is_array( $details ) && isset( $details['reason'] ) && 'ip_not_allowed' === $details['reason'] ) {
+				return __( 'The IP address of this server is not on the allowed list of your CoolPay account. Add it in the CoolPay dashboard, Settings, Security, API access.', 'coolpay-for-woocommerce' );
+			}
+			return __( 'CoolPay refused this request for your account. Check your account in the CoolPay dashboard.', 'coolpay-for-woocommerce' );
+		}
+		if ( $error instanceof RateLimitException ) {
+			return __( 'Too many requests to CoolPay. Wait a moment and try again.', 'coolpay-for-woocommerce' );
+		}
+		if ( $error instanceof NetworkException ) {
+			return __( 'This server cannot reach CoolPay. Check the internet connection or the firewall of the server.', 'coolpay-for-woocommerce' );
+		}
+		if ( $error instanceof ServerException ) {
+			return __( 'CoolPay is not answering normally right now. Try again in a few minutes.', 'coolpay-for-woocommerce' );
+		}
+		if ( $error instanceof ApiErrorException ) {
+			/* translators: %s: error code from the CoolPay API. */
+			return sprintf( __( 'CoolPay refused the request (code %s).', 'coolpay-for-woocommerce' ), (string) $error->getErrorCode() );
+		}
+		return __( 'Something went wrong while contacting CoolPay. Check the CoolPay log in WooCommerce, Status, Logs.', 'coolpay-for-woocommerce' );
+	}
+}

@@ -1,0 +1,76 @@
+/* CoolPay for WooCommerce: order-pay and thank-you boxes. */
+.coolpay-wc-pay,
+.coolpay-wc-status {
+	margin: 1.5em 0;
+	padding: 1.25em 1.5em;
+	border: 1px solid rgba(0, 0, 0, 0.12);
+	border-radius: 8px;
+	background: rgba(0, 0, 0, 0.02);
+}
+
+.coolpay-wc-pay__message,
+.coolpay-wc-status__text {
+	margin: 0 0 1em;
+}
+
+.coolpay-wc-pay__actions,
+.coolpay-wc-status__retry {
+	margin: 0;
+}
+
+.coolpay-wc-status__title {
+	margin: 0 0 0.5em;
+	font-size: 1.15em;
+}
+
+.coolpay-wc-status__text {
+	padding-left: 1.75em;
+	position: relative;
+}
+
+.coolpay-wc-status__text::before {
+	content: "";
+	position: absolute;
+	left: 0;
+	top: 0.2em;
+	width: 1em;
+	height: 1em;
+	border-radius: 50%;
+	background: #b0b0b0;
+}
+
+.coolpay-wc-status[data-status="pending"] .coolpay-wc-status__text::before {
+	background: #e0a800;
+	animation: coolpay-wc-pulse 1.4s ease-in-out infinite;
+}
+
+.coolpay-wc-status[data-status="paid"] .coolpay-wc-status__text::before {
+	background: #1e8e3e;
+}
+
+.coolpay-wc-status[data-status="failed"] .coolpay-wc-status__text::before,
+.coolpay-wc-status[data-status="cancelled"] .coolpay-wc-status__text::before {
+	background: #c5221f;
+}
+
+.coolpay-wc-status[data-status="paid"] {
+	border-color: rgba(30, 142, 62, 0.45);
+	background: rgba(30, 142, 62, 0.06);
+}
+
+@keyframes coolpay-wc-pulse {
+	50% {
+		opacity: 0.35;
+	}
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.coolpay-wc-status[data-status="pending"] .coolpay-wc-status__text::before {
+		animation: none;
+	}
+}
+
+/* Paid: the customer is on the way to the order, nothing left to press. */
+.coolpay-wc-pay[data-state="paid"] .coolpay-wc-pay__actions {
+	display: none;
+}

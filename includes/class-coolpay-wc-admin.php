@@ -1,0 +1,135 @@
+<?php
+/**
+ * Admin: settings page assets, "Test connection", and notices.
+ *
+ * @package CoolPay_For_WooCommerce
+ */
+
+defined( 'ABSPATH' ) || exit;
+
+/**
+ * Admin side of the plugin.
+ */
+final class CoolPay_WC_Admin {
+
+	const AJAX_ACTION = 'coolpay_wc_test_connection';
+
+	/**
+	 * Registers the hooks.
+	 */
+	public static function init() {
+		add_action( 'wp_ajax_' . self::AJAX_ACTION, array( __CLASS__, 'test_connection' ) );
+		add_action( 'admin_enqueue_scripts', array( __CLASS__, 'enqueue' ) );
+		add_action( 'admin_notices', array( __CLASS__, 'notices' ) );
+	}
+
+	/**
+	 * Whether the current screen is the CoolPay settings section.
+	 *
+	 * @return bool
+	 */
+	private static function is_settings_screen() {
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- only reads which screen is open.
+		$page    = isset( $_GET['page'] ) ? sanitize_key( wp_unslash( $_GET['page'] ) ) : '';
+		$tab     = isset( $_GET['tab'] ) ? sanitize_key( wp_unslash( $_GET['tab'] ) ) : '';
+		$section = isset( $_GET['section'] ) ? sanitize_key( wp_unslash( $_GET['section'] ) ) : '';
+		// phpcs:enable WordPress.Security.NonceVerification.Recommended
+		return 'wc-settings' === $page && 'checkout' === $tab && 'coolpay' === $section;
+	}
+
+	/**
+	 * Loads the settings page script.
+	 */
+	public static function enqueue() {
+		if ( ! self::is_settings_screen() ) {
+			return;
+		}
+		wp_enqueue_style( 'coolpay-wc-admin', COOLPAY_WC_URL . 'assets/css/admin.css', array(), COOLPAY_WC_VERSION );
+		wp_enqueue_script( 'coolpay-wc-admin', COOLPAY_WC_URL . 'assets/js/admin.js', array(), COOLPAY_WC_VERSION, true );
+		$data = array(
+			'ajaxUrl'  => admin_url( 'admin-ajax.php' ),
+			'action'   => self::AJAX_ACTION,
+			'nonce'    => wp_create_nonce( self::AJAX_ACTION ),
+			'keyField' => 'woocommerce_coolpay_secret_key',
+			'strings'  => array(
+				'testing' => __( 'Testing...', 'coolpay-for-woocommerce' ),
+				'failed'  => __( 'The test could not run. Reload the page and try again.', 'coolpay-for-woocommerce' ),
+				'copied'  => __( 'Copied', 'coolpay-for-woocommerce' ),
+			),
+		);
+		wp_add_inline_script( 'coolpay-wc-admin', 'window.coolpayWcAdmin = ' . wp_json_encode( $data ) . ';', 'before' );
+	}
+
+	/**
+	 * AJAX: tests the secret key with GET /v1/payment-methods and reports the mode and the methods.
+	 */
+	public static function test_connection() {
+		check_ajax_referer( self::AJAX_ACTION, 'nonce' );
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			wp_send_json_error( array( 'message' => __( 'You are not allowed to do this.', 'coolpay-for-woocommerce' ) ), 403 );
+		}
+
+		$key = isset( $_POST['secret_key'] ) ? trim( sanitize_text_field( wp_unslash( $_POST['secret_key'] ) ) ) : '';
+		if ( '' === $key ) {
+			$key = CoolPay_WC_Settings::secret_key();
+		}
+		if ( '' === $key ) {
+			wp_send_json_error( array( 'message' => __( 'Enter the secret key first.', 'coolpay-for-woocommerce' ) ) );
+		}
+
+		try {
+			$methods = CoolPay_WC_Api::payment_methods( true, $key );
+		} catch ( Exception $e ) {
+			CoolPay_WC_Plugin::instance()->logger()->log( 'warning', 'Test connection failed: ' . $e->getMessage() );
+			wp_send_json_error( array( 'message' => CoolPay_WC_Api::admin_message( $e ) ) );
+		}
+
+		$names = array();
+		foreach ( $methods as $method ) {
+			if ( ! empty( $method['available'] ) ) {
+				$names[] = $method['name'];
+			}
+		}
+		$mode    = 'live' === CoolPay_WC_Settings::mode( $key ) ? __( 'live', 'coolpay-for-woocommerce' ) : __( 'test', 'coolpay-for-woocommerce' );
+		$message = sprintf(
+			/* translators: 1: mode (test or live), 2: number of payment methods, 3: list of payment methods. */
+			_n( 'Connected to CoolPay in %1$s mode. %2$d payment method is active: %3$s.', 'Connected to CoolPay in %1$s mode. %2$d payment methods are active: %3$s.', count( $names ), 'coolpay-for-woocommerce' ),
+			$mode,
+			count( $names ),
+			implode( ', ', $names )
+		);
+		if ( 1 !== preg_match( CoolPay_WC_Settings::CALLBACK_SECRET_PATTERN, CoolPay_WC_Settings::callback_secret() ) ) {
+			$message .= ' ' . __( 'The callback secret is not saved yet: without it, payments cannot be confirmed.', 'coolpay-for-woocommerce' );
+		}
+		wp_send_json_success(
+			array(
+				'message' => $message,
+				'mode'    => CoolPay_WC_Settings::mode( $key ),
+				'count'   => count( $names ),
+			)
+		);
+	}
+
+	/**
+	 * Warnings that keep CoolPay from showing at checkout.
+	 */
+	public static function notices() {
+		if ( ! current_user_can( 'manage_woocommerce' ) || 'yes' !== CoolPay_WC_Settings::get( 'enabled', 'no' ) ) {
+			return;
+		}
+		$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
+		if ( ! self::is_settings_screen() && ! ( $screen && in_array( $screen->id, array( 'plugins', 'woocommerce_page_wc-settings' ), true ) ) ) {
+			return;
+		}
+		$messages = array();
+		if ( 'IDR' !== get_woocommerce_currency() ) {
+			$messages[] = __( 'CoolPay only accepts Indonesian rupiah (IDR), so it is hidden at checkout. Change the store currency in WooCommerce, Settings, General.', 'coolpay-for-woocommerce' );
+		}
+		if ( ! CoolPay_WC_Settings::is_configured() ) {
+			$messages[] = __( 'CoolPay is enabled but the secret key or the callback secret is missing, so it is hidden at checkout.', 'coolpay-for-woocommerce' );
+		}
+		foreach ( $messages as $message ) {
+			printf( '<div class="notice notice-warning"><p>%s</p></div>', esc_html( $message ) );
+		}
+	}
+}
