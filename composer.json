@@ -1,0 +1,43 @@
+{
+    "name": "coolpay-id/coolpay-for-woocommerce",
+    "description": "CoolPay for WooCommerce: accept QRIS and Virtual Account payments through the CoolPay payment popup.",
+    "type": "wordpress-plugin",
+    "license": "GPL-2.0-or-later",
+    "homepage": "https://coolpay.id",
+    "authors": [
+        {
+            "name": "PT Hobicode Teknologi Indonesia",
+            "homepage": "https://coolpay.id"
+        }
+    ],
+    "repositories": [
+        {
+            "type": "path",
+            "url": "../coolpay-php"
+        }
+    ],
+    "require": {
+        "php": ">=7.4",
+        "coolpay-id/coolpay-php": "*@dev"
+    },
+    "require-dev": {
+        "dealerdirect/phpcodesniffer-composer-installer": "^1.0",
+        "phpcompatibility/phpcompatibility-wp": "^2.1",
+        "phpunit/phpunit": "^9.6",
+        "squizlabs/php_codesniffer": "^3.10",
+        "wp-coding-standards/wpcs": "^3.1"
+    },
+    "config": {
+        "sort-packages": true,
+        "platform": {
+            "php": "7.4.33"
+        },
+        "allow-plugins": {
+            "dealerdirect/phpcodesniffer-composer-installer": true
+        }
+    },
+    "scripts": {
+        "test": "phpunit",
+        "lint": "phpcs"
+    }
+}
