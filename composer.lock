@@ -12,17 +12,18 @@
             "dist": {
                 "type": "path",
                 "url": "../coolpay-php",
-                "reference": "49096536fcdca6c250a4180ad62da7faf9efafad"
+                "reference": "1647af598dffa45991b874ba4b30343534ea9c58"
             },
             "require": {
                 "ext-json": "*",
                 "php": ">=7.4"
             },
             "require-dev": {
-                "phpcompatibility/php-compatibility": "^9.3",
+                "phpcompatibility/php-compatibility": "^10.0@alpha",
                 "phpstan/phpstan": "^1.12 || ^2.1",
                 "phpunit/phpunit": "^9.6",
-                "squizlabs/php_codesniffer": "^3.10"
+                "squizlabs/php_codesniffer": "^4.0",
+                "symfony/var-dumper": "^5.4"
             },
             "suggest": {
                 "ext-curl": "Preferred HTTP transport. Without it the library uses PHP streams.",
