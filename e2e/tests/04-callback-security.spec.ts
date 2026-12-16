@@ -1,9 +1,9 @@
 import { expect, test } from '@playwright/test';
-import { createHmac } from 'node:crypto';
+import { createHmac, randomBytes } from 'node:crypto';
 import { dashboardContext, resendCallback } from '../lib/coolpay';
 import { merchant } from '../lib/env';
 import { loadState } from '../lib/state';
-import { order, wp, wpJson } from '../lib/wp';
+import { order, setGatewayOption, setGatewaySecret, wp, wpJson } from '../lib/wp';
 
 const CALLBACK = '/?wc-api=coolpay';
 
@@ -44,12 +44,24 @@ function pendingFixture(): number {
   `).id;
 }
 
+const json = { 'content-type': 'application/json' };
+
+/** The fixture order, deleted after the test even when it fails. */
+let fixtureId = 0;
+test.afterEach(() => {
+  if (fixtureId) {
+    wp('eval', `$o = wc_get_order(${fixtureId}); if ($o) { $o->delete(true); }`);
+    fixtureId = 0;
+  }
+});
+
 test('forged, replayed and unknown callbacks change nothing', async ({ request, browser }) => {
   const state = loadState();
   expect(state.paidOrder, 'run 01-block-checkout-va first').toBeTruthy();
 
   // 1. Forged: a PAID callback with a wrong signature for a pending order: 401, the order stays pending.
   const pendingId = pendingFixture();
+  fixtureId = pendingId;
   const pendingBefore = order(pendingId);
   const forged = body({ merchant_ref: `WC-${pendingId}`, amount: Number(pendingBefore.total), total_paid: Number(pendingBefore.total) });
   for (const signature of [sign(forged, 'cp_test_whsec_not_the_real_secret'), 'sha256=' + '0'.repeat(64), '']) {
@@ -72,8 +84,10 @@ test('forged, replayed and unknown callbacks change nothing', async ({ request, 
   const paidBefore = order(state.paidOrder);
   expect(paidBefore.status).toBe('processing');
   const dashboard = await dashboardContext(browser);
+  let resendAgainAt = 0;
   try {
     const resent = await resendCallback(dashboard, state.paidTransactionId);
+    resendAgainAt = Date.now() + ((resent.cooldownSeconds ?? 60) + 2) * 1000;
     expect(resent.statusCode).toBe(200);
     expect(resent.responseBody).toEqual({ result: 'ignore', reason: 'replay' });
   } finally {
@@ -104,5 +118,62 @@ test('forged, replayed and unknown callbacks change nothing', async ({ request, 
   // A GET is not a callback.
   expect((await request.get(CALLBACK)).status()).toBe(405);
 
-  wp('eval', `wc_get_order(${pendingId})->delete(true);`);
+  // 4. Test and live callbacks share this URL: a verified callback of the other mode is answered 200 "ignored" (so it
+  // does not hold the CoolPay delivery queue) and never touches an order. A live callback secret is saved for this
+  // part only (a random dummy: live keys are not open yet).
+  const liveSecret = 'cp_live_whsec_' + randomBytes(24).toString('hex');
+  setGatewaySecret('live_callback_secret', liveSecret);
+  try {
+    const amount = Number(pendingBefore.total);
+    const send = async (raw: string, signature: string) => {
+      const r = await request.post(CALLBACK, { data: raw, headers: { ...json, 'x-coolpay-signature': signature } });
+      return { status: r.status(), body: await r.json() };
+    };
+    const paidFor = (fields: Record<string, unknown>) =>
+      body({ merchant_ref: `WC-${pendingId}`, amount, total_paid: amount, reference: 'TEST-9003', ...fields });
+
+    // Store in Mode uji. A live callback verified by the live secret: ignored.
+    const live = paidFor({ sandbox: false, reference: 'LIVE-9003' });
+    expect(await send(live, sign(live, liveSecret))).toEqual({ status: 200, body: { result: 'ignored', reason: 'inactive_mode' } });
+    // The sandbox flag disagrees with the secret that verified it: ignored.
+    const liveClaimsTest = paidFor({ sandbox: true, reference: 'LIVE-9004' });
+    expect(await send(liveClaimsTest, sign(liveClaimsTest, liveSecret))).toEqual({ status: 200, body: { result: 'ignored', reason: 'mode_mismatch' } });
+    const testClaimsLive = paidFor({ sandbox: false });
+    expect(await send(testClaimsLive, sign(testClaimsLive))).toEqual({ status: 200, body: { result: 'ignored', reason: 'mode_mismatch' } });
+    // Verified, but not a callback object: ignored too (sending it again cannot fix it).
+    expect(await send('{"event":"payment.succeeded"}', sign('{"event":"payment.succeeded"}'))).toEqual({ status: 200, body: { result: 'ignored', reason: 'malformed_body' } });
+
+    // Store switched to Live: a correctly signed test PAID callback for the pending order must not pay it.
+    setGatewayOption('mode', 'live');
+    const testPaid = paidFor({ sandbox: true });
+    expect(await send(testPaid, sign(testPaid))).toEqual({ status: 200, body: { result: 'ignored', reason: 'inactive_mode' } });
+    // The same holds for a real callback signed by CoolPay: the dashboard resend of the paid test order (one resend
+    // per transaction per minute).
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, resendAgainAt - Date.now())));
+    const dashboardLive = await dashboardContext(browser);
+    try {
+      const resent = await resendCallback(dashboardLive, state.paidTransactionId);
+      expect(resent.statusCode).toBe(200);
+      expect(resent.responseBody).toEqual({ result: 'ignored', reason: 'inactive_mode' });
+    } finally {
+      await dashboardLive.close();
+    }
+  } finally {
+    setGatewayOption('mode', 'sandbox');
+    setGatewaySecret('live_callback_secret', '');
+  }
+  const pendingEnd = order(pendingId);
+  expect(pendingEnd.status).toBe('pending');
+  expect(pendingEnd.transaction_id).toBe('');
+  expect(pendingEnd.notes).toEqual(pendingBefore.notes);
+  const paidEnd = order(state.paidOrder);
+  expect(paidEnd.status).toBe('processing');
+  expect(paidEnd.notes).toEqual(paidBefore.notes);
+
+  // Back in Mode uji the same test callback is accepted again (proves the mode, not the signature, decided above).
+  const accepted = body({ merchant_ref: `WC-${pendingId}`, amount: Number(pendingBefore.total), total_paid: Number(pendingBefore.total), reference: 'TEST-9005' });
+  const back = await request.post(CALLBACK, { data: accepted, headers: { ...json, 'x-coolpay-signature': sign(accepted) } });
+  expect(back.status()).toBe(200);
+  expect(await back.json()).toEqual({ result: 'complete', reason: 'paid' });
+  expect(order(pendingId).status).toBe('processing');
 });

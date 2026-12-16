@@ -6,6 +6,11 @@ export function wp(...args: string[]): string {
   return execFileSync(WP_CLI, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 }
 
+/** Runs wp eval with extra environment variables (for values that must not appear in the process arguments). */
+export function wpEvalWithEnv(php: string, env: Record<string, string>): string {
+  return execFileSync(WP_CLI, ['eval', php], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...env } }).trim();
+}
+
 /** Runs PHP inside WordPress (wp eval) and parses the JSON it echoes. */
 export function wpJson<T = any>(php: string): T {
   const out = wp('eval', php);
@@ -42,6 +47,27 @@ export function orderIdFromUrl(url: string): number {
 }
 
 /** Updates one CoolPay gateway setting. */
+/** Sets one gateway setting from an environment variable, so a secret never appears in the process arguments. */
+export function setGatewaySecret(key: string, value: string): void {
+  wpEvalWithEnv(
+    `$s = get_option('woocommerce_coolpay_settings', array()); $s[${JSON.stringify(key)}] = (string) getenv('COOLPAY_E2E_VALUE'); update_option('woocommerce_coolpay_settings', $s);`,
+    { COOLPAY_E2E_VALUE: value },
+  );
+}
+
 export function setGatewayOption(key: string, value: string): void {
   wp('eval', `$s = get_option('woocommerce_coolpay_settings', array()); $s[${JSON.stringify(key)}] = ${JSON.stringify(value)}; update_option('woocommerce_coolpay_settings', $s);`);
+}
+
+/** Lines of the CoolPay log (WooCommerce, Status, Logs, source "coolpay") that contain a text. */
+export function coolpayLog(contains: string): string[] {
+  return wpJson<string[]>(`
+    $lines = array();
+    foreach (glob(trailingslashit(WC_LOG_DIR) . 'coolpay-*.log') as $file) {
+      foreach (file($file, FILE_IGNORE_NEW_LINES) as $line) {
+        if (false !== strpos($line, ${JSON.stringify(contains)})) { $lines[] = $line; }
+      }
+    }
+    echo wp_json_encode($lines);
+  `);
 }

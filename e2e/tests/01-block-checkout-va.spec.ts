@@ -3,7 +3,7 @@ import { dashboardContext, payInSimulator, sandboxTransactions } from '../lib/co
 import { shot } from '../lib/env';
 import { adminContext, addToCart, chooseBcaVa, expectThankYouStatus, popupShot, fillBlockCheckout, placeBlockOrder, popupFrame, waitForMethods } from '../lib/shop';
 import { saveState } from '../lib/state';
-import { order } from '../lib/wp';
+import { coolpayLog, order } from '../lib/wp';
 
 test('block checkout, BCA virtual account paid in the sandbox simulator', async ({ page, browser }) => {
   await page.goto('/shop/');
@@ -22,6 +22,12 @@ test('block checkout, BCA virtual account paid in the sandbox simulator', async 
   await expect(popup.getByText(`WC-${id}`)).toBeVisible();
   await expect(popup.getByText('Rp 60.000').first()).toBeVisible();
   await popupShot(page, '03-popup-methods.png');
+
+  // One session for checkout and the order-pay page: with 24 hours left it is reused, not created again.
+  const created = coolpayLog(`Order ${id}: checkout session`);
+  expect(created).toHaveLength(1);
+  expect(created[0]).toContain(`(attempt 1, Idempotency-Key WC-${id}-60000-1)`);
+  expect(Number(order(id).meta._coolpay_session_attempt)).toBe(1);
 
   const va = await chooseBcaVa(popup);
   await popupShot(page, '04-popup-va.png');

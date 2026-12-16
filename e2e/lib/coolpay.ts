@@ -86,14 +86,28 @@ export interface ResendResult {
   ok: boolean;
   responseBody: unknown;
   event: string;
+  /** Seconds before the same transaction can be resent again (60). */
+  cooldownSeconds?: number;
 }
 
-/** Sends the callback of a transaction again from the dashboard (Callback history, "Kirim ulang"). */
+/**
+ * Sends the callback of a transaction again from the dashboard (Callback history, "Kirim ulang"). CoolPay allows one
+ * resend per transaction per 60 seconds (and 20 per merchant per hour): a 429 with a short Retry-After is waited out.
+ */
 export async function resendCallback(context: BrowserContext, transactionId: string): Promise<ResendResult> {
-  const response = await context.request.post(`${DASHBOARD_API}/dashboard/callbacks/resend`, {
-    data: { transactionId },
-    headers: { ...headers(), 'Idempotency-Key': randomUUID() },
-  });
-  expect(response.ok(), `resend callback: HTTP ${response.status()}`).toBeTruthy();
-  return (await response.json()) as ResendResult;
+  for (let attempt = 0; ; attempt++) {
+    const response = await context.request.post(`${DASHBOARD_API}/dashboard/callbacks/resend`, {
+      data: { transactionId },
+      headers: { ...headers(), 'Idempotency-Key': randomUUID() },
+    });
+    if (response.status() === 429 && attempt < 2) {
+      const retryAfter = Number(response.headers()['retry-after'] ?? '0');
+      if (retryAfter > 0 && retryAfter <= 90) {
+        await new Promise((resolve) => setTimeout(resolve, (retryAfter + 1) * 1000));
+        continue;
+      }
+    }
+    expect(response.ok(), `resend callback: HTTP ${response.status()} ${response.status() === 429 ? 'Retry-After ' + response.headers()['retry-after'] : ''}`).toBeTruthy();
+    return (await response.json()) as ResendResult;
+  }
 }
