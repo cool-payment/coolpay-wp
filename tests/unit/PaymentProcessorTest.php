@@ -90,6 +90,9 @@ final class PaymentProcessorTest extends TestCase {
 			$result['body']
 		);
 		$this->assertSame( array(), $this->store->calls, 'no lookup, lock, or load' );
+		$last = end( $this->logger->lines );
+		$this->assertContains( $last[0], array( 'warning', 'error' ), 'logged also when the debug log is off' );
+		$this->assertStringContainsString( 'ignored', $last[1] );
 		$this->assertSame( array(), $this->order->applied );
 		$this->assertSame( array(), $this->order->notes );
 		$this->assertFalse( $this->order->state['paid'] );
@@ -176,6 +179,7 @@ final class PaymentProcessorTest extends TestCase {
 		$this->assertSame( 'unknown_order', $result['body']['reason'] );
 		$this->assertSame( array( 'find:WC-999' ), $this->store->calls );
 		$this->assertSame( array(), $this->order->applied );
+		$this->assertSame( 'warning', end( $this->logger->lines )[0], 'logged also when the debug log is off' );
 	}
 
 	public function test_paid_callback_completes_the_order_under_the_lock(): void {

@@ -108,7 +108,7 @@ final class CoolPay_WC_Payment_Processor {
 			return self::ignored( 'mode_mismatch' );
 		}
 		if ( $mode !== $this->config['mode'] ) {
-			$this->logger->log( 'notice', sprintf( 'Callback %s (%s) ignored: it is a %s callback and the store is in %s mode.', $reference, $merchant_ref, $mode, $this->config['mode'] ) );
+			$this->logger->log( 'warning', sprintf( 'Callback %s (%s) ignored: it is a %s callback and the store is in %s mode.', $reference, $merchant_ref, $mode, $this->config['mode'] ) );
 			return self::ignored( 'inactive_mode' );
 		}
 
@@ -121,7 +121,7 @@ final class CoolPay_WC_Payment_Processor {
 		try {
 			$order_id = '' === $merchant_ref ? null : $this->store->find_order_id( $merchant_ref );
 			if ( null === $order_id ) {
-				$this->logger->log( 'notice', sprintf( 'Callback %s for unknown merchant_ref "%s" (reference %s) ignored.', $event['event'], $merchant_ref, $reference ) );
+				$this->logger->log( 'warning', sprintf( 'Callback %s for unknown merchant_ref "%s" (reference %s) ignored.', $event['event'], $merchant_ref, $reference ) );
 				return self::ignored( 'unknown_order' );
 			}
 
