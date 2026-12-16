@@ -32,7 +32,7 @@ Pakai file zip rilis, bukan salinan repo ini: zip rilis sudah berisi folder `ven
 
 | Kolom | Keterangan |
 |---|---|
-| Aktifkan CoolPay | Menampilkan CoolPay di checkout. |
+| Aktifkan CoolPay | Menampilkan CoolPay di checkout. Jika dimatikan, callback, cek status di halaman terima kasih, dan pengecekan cadangan tetap berjalan untuk pesanan yang sedang menunggu pembayaran. |
 | Judul, Deskripsi | Teks yang dilihat pelanggan. Bawaan: "Bayar dengan CoolPay", "QRIS dan Virtual Account". |
 | Mode | **Mode uji** (pembayaran uji) atau **Live** (uang sungguhan). Sesi pembayaran dibuat dengan key mode ini, dan hanya callback mode ini yang bisa mengubah pesanan. |
 | Secret key uji, Callback secret uji | Diawali `cp_test_sk_` dan `cp_test_whsec_`. |
@@ -42,13 +42,17 @@ Untuk keempat kolom secret: setelah disimpan, hanya awalan dan 4 karakter terakh
 
 | Kolom | Keterangan |
 |---|---|
-| Kode merchant (opsional) | Misalnya `MRC-1234567`. Jika diisi, callback untuk kode merchant lain diabaikan. |
+| Kode merchant | Hanya dibaca, tidak perlu diisi. Diambil dari callback yang tanda tangannya sudah diperiksa. Callback dengan kode merchant lain tetap diproses (tanda tangannya membuktikan callback itu milik akun Anda), tetapi dicatat di log dan muncul peringatan di admin. |
 | URL callback | Hanya dibaca. Pasang URL ini di dashboard CoolPay (lihat bagian berikut). |
 | Tes koneksi | Memeriksa secret key untuk mode yang dipilih di formulir ke CoolPay dan menampilkan jumlah metode pembayaran yang aktif. |
 | Metode pembayaran | Kosongkan untuk menawarkan semua metode yang aktif di akun CoolPay Anda, atau pilih sebagian. |
 | Batas waktu bayar | 1 sampai 24 jam (bawaan 24 jam). Setelah lewat, pesanan dibatalkan. |
-| Awalan referensi pesanan | Bawaan `WC-`. Referensi di CoolPay menjadi `WC-<ID pesanan>`. Jika satu akun CoolPay dipakai beberapa toko, beri awalan berbeda untuk tiap toko. |
+| Awalan referensi pesanan | Bawaan `WC-`. Referensi di CoolPay menjadi `WC-<ID pesanan>`. Maksimal 20 karakter (huruf, angka, `-`, `_`, `/`, `.`) dan harus diakhiri karakter yang bukan angka, supaya `WC-1` + `23` tidak pernah sama dengan `WC-` + `123`. |
 | Log debug | Menulis log lengkap di WooCommerce, Status, Log (sumber `coolpay`). Secret key selalu disamarkan. Kesalahan selalu dicatat walau log debug mati. |
+
+**Satu akun CoolPay untuk satu toko.** Toko kedua, atau salinan staging dari toko ini, harus memakai awalan referensi sendiri (misalnya `STAGING-`) atau akun CoolPay sendiri, supaya pesanan kedua situs tidak pernah tertukar.
+
+**Jangan menonaktifkan seluruh plugin** selama masih ada pesanan yang menunggu pembayaran. Tanpa plugin, tidak ada yang menerima callback CoolPay: CoolPay terus mengirim ulang, dan pesanan itu tidak diperbarui sampai plugin aktif lagi. Untuk menyembunyikan CoolPay di checkout, cukup matikan **Aktifkan CoolPay**.
 
 ## Memasang URL callback
 
@@ -60,24 +64,28 @@ CoolPay mengirim setiap perubahan status pembayaran ke URL ini, berurutan: callb
 
 - Tanda tangan (header `X-CoolPay-Signature`) diperiksa dengan setiap callback secret yang tersimpan, uji dan live. Callback secret yang cocok menentukan mode callback itu.
 - Tidak ada callback secret yang cocok: dijawab `401`, pesanan tidak berubah. Simpan juga callback secret uji setelah pindah ke Live, karena callback uji yang terlambat masih bisa datang.
-- Callback dari mode yang sedang tidak aktif, callback yang tanda `sandbox`-nya tidak sesuai dengan secret yang cocok, kode merchant lain, atau pesanan yang tidak dikenal: dijawab `200` dengan `"result": "ignored"`, dicatat di log, dan pesanan tidak disentuh.
-- Hanya gangguan sementara di server Anda (pesanan sedang dikunci proses lain, database bermasalah) yang dijawab `5xx`, supaya CoolPay mengirim ulang.
+- Callback dari mode yang sedang tidak aktif, callback yang tanda `sandbox`-nya tidak sesuai dengan secret yang cocok, atau pesanan yang tidak dikenal, sudah dihapus, atau tidak punya sesi CoolPay dari toko ini: dijawab `200` dengan `"result": "ignored"`, dicatat di log, dan pesanan tidak disentuh. Pembayaran **live** yang datang saat toko dalam mode uji juga ditulis sebagai catatan di pesanannya, karena itu bisa uang sungguhan.
+- Hanya gangguan sementara di server Anda (pesanan sedang dikunci proses lain lebih dari 3 detik, database bermasalah) yang dijawab `5xx`, supaya CoolPay mengirim ulang.
+- CoolPay berhenti menunggu setelah 10 detik. Plugin menjawab dalam sekitar 3 detik: keputusan diambil dari data yang tersimpan di pesanan tanpa memanggil CoolPay, dan e-mail pesanan diantrekan, tidak dikirim di dalam callback.
+- Simpan callback secret **kedua** mode. Jika callback secret salah satu mode belum disimpan, halaman pengaturan dan **Tes koneksi** menampilkan peringatan: callback mode itu akan ditolak dan menahan antrean callback akun Anda hingga sekitar satu jam.
 
 ## Alur pembayaran
 
 1. Pelanggan memilih **Bayar dengan CoolPay** dan membuat pesanan. Pesanan berstatus *Pembayaran tertunda*.
-2. Plugin membuat sesi pembayaran di CoolPay dan membuka halaman bayar pesanan. Sesi yang tersimpan di pesanan dipakai lagi selama sisa waktunya paling sedikit 20 menit (QRIS butuh 15 menit). Jika kurang, pesanan berubah, atau mode berganti, plugin membuat sesi baru dengan nomor percobaan berikutnya (Idempotency-Key `WC-<ID pesanan>-<nominal>-<percobaan>`). Jendela CoolPay terbuka otomatis. Jika ditutup, pelanggan bisa membukanya lagi dengan tombol **Bayar sekarang**.
+2. Plugin membuat sesi pembayaran di CoolPay dan membuka halaman bayar pesanan. Hanya pesanan dalam rupiah yang mendapat sesi: mata uang tiap pesanan diperiksa, bukan hanya mata uang toko. Sesi yang tersimpan di pesanan dipakai lagi selama sisa waktunya paling sedikit 20 menit (QRIS butuh 15 menit). Jika kurang, pesanan berubah, atau mode berganti, plugin membuat sesi baru dengan nomor percobaan berikutnya (Idempotency-Key `WC-<ID pesanan>-<nominal>-<percobaan>`). Sebelum itu sesi lama dibaca dulu: jika ternyata sudah dibayar, pembayaran itu yang dipakai. Jika CoolPay menolak Idempotency-Key karena sudah dipakai untuk isi permintaan lain, plugin pindah ke nomor percobaan berikutnya (paling banyak 5 kali per permintaan). Jendela CoolPay terbuka otomatis. Jika ditutup, pelanggan bisa membukanya lagi dengan tombol **Bayar sekarang**.
 3. Pelanggan memilih QRIS atau Virtual Account dan membayar.
-4. CoolPay mengirim callback. Plugin memeriksa tanda tangan, kode merchant, mode (harus sama dengan mode aktif toko dan mode sesi pesanan), dan nominal, lalu mengubah pesanan menjadi *Sedang diproses* dengan catatan berisi metode, referensi, dan biaya.
-5. Halaman terima kasih menampilkan "Menunggu konfirmasi pembayaran" dan berubah sendiri setelah pembayaran dikonfirmasi.
+4. CoolPay mengirim callback. Plugin memeriksa tanda tangan, mode (harus sama dengan mode aktif toko, dan pesanan harus punya sesi mode itu yang dibuat toko ini), dan nominal (harus sama dengan total pesanan dan dengan nominal salah satu sesinya), lalu mengubah pesanan menjadi *Sedang diproses* dengan catatan berisi metode, referensi, dan biaya.
+5. Halaman terima kasih menampilkan "Menunggu konfirmasi pembayaran" dan berubah sendiri setelah pembayaran dikonfirmasi. Halaman ini dan halaman bayar berhenti atau melambat setelah sekitar 15 menit.
 
 Aturan status yang perlu Anda ketahui:
 
-- **Tagihan kedaluwarsa** saat sesi masih berjalan tidak membatalkan pesanan: pelanggan masih bisa memilih metode lain. Pesanan dibatalkan setelah sesi pembayaran berakhir.
-- **Tagihan gagal** mengubah pesanan *Pembayaran tertunda* menjadi *Gagal*. Pelanggan bisa membayar lagi dari halaman pesanan.
+- **Semua sesi pesanan dihitung.** Sesi lama tetap bisa dibayar sampai batas waktunya sendiri, jadi plugin menyimpan semua sesi pesanan. Pembayaran di sesi mana pun melunasi pesanan.
+- **Tagihan kedaluwarsa** saat masih ada sesi yang berjalan tidak membatalkan pesanan: pelanggan masih bisa memilih metode lain. Pesanan dibatalkan hanya setelah semua sesi pembayarannya berakhir.
+- **Tagihan gagal** mengubah pesanan *Pembayaran tertunda* menjadi *Gagal*, tidak pernah *Dibatalkan*, dan stok tidak dikembalikan. Pelanggan bisa membayar lagi dari halaman pesanan.
 - **Pembayaran yang datang terlambat tetap menang**: pesanan *Gagal* atau *Dibatalkan* menjadi *Sedang diproses* jika CoolPay mengonfirmasi pembayarannya.
 - **Status gagal atau kedaluwarsa setelah pesanan dibayar** tidak mengubah apa pun.
 - **Nominal berbeda** dengan total pesanan: pesanan ditahan (*Ditahan*) dengan catatan. Periksa sebelum mengirim barang.
+- **Pesanan bukan rupiah** (mata uangnya diubah setelah sesi dibuat): pembayaran yang masuk menahan pesanan (*Ditahan*) dengan catatan, tidak pernah melunasinya.
 - **Pembayaran ganda** (pembayaran kedua untuk pesanan yang sudah dibayar): dicatat di catatan pesanan dan memicu action `coolpay_duplicate_payment`. Status pesanan tidak berubah. Kembalikan uangnya ke pelanggan secara manual.
 - **Pengembalian dana** tidak dilakukan dari WooCommerce. Kembalikan uang ke pelanggan sendiri, lalu catat sebagai pengembalian dana manual di pesanan.
 
@@ -109,13 +117,17 @@ Callback CoolPay tidak sampai ke server Anda. Penyebab yang sering terjadi:
 - URL callback di dashboard CoolPay salah atau masih alamat lama. Samakan dengan URL di pengaturan plugin.
 - Callback secret di plugin berbeda dengan di dashboard. Di log CoolPay tercatat "no saved callback secret verifies the signature".
 
-Pengecekan cadangan setiap 10 menit tetap memperbarui pesanan seperti ini, selama WP-Cron atau Action Scheduler berjalan. Riwayat pengiriman callback bisa dilihat di dashboard CoolPay, menu **Callback**.
+Pengecekan cadangan setiap 10 menit tetap memperbarui pesanan seperti ini, selama WP-Cron atau Action Scheduler berjalan. Yang dicek hanya pesanan yang sesinya masih bisa berubah, mulai dari yang paling lama tidak dicek. Riwayat pengiriman callback bisa dilihat di dashboard CoolPay, menu **Callback**.
 
 **"Tes koneksi" gagal**
 
 - "Secret key tidak valid" atau "CoolPay tidak mengenali secret key ini": salin lagi secret key dari dashboard.
 - "Alamat IP server ini belum ada di daftar IP yang diizinkan": tambahkan IP server Anda di dashboard CoolPay, Pengaturan, Keamanan, Akses API.
 - "Server ini tidak bisa menghubungi CoolPay": server tidak bisa membuka `https://api.coolpay.id`. Periksa firewall keluar atau pengaturan proxy WordPress (`WP_PROXY_HOST`). Plugin memakai HTTP API WordPress, jadi pengaturan proxy WordPress berlaku.
+
+**Peringatan "library CoolPay dimuat oleh plugin lain"**
+
+Plugin ini membawa library CoolPay PHP sendiri (commit-nya tercatat di `composer.json`, `extra.coolpay-php.commit`). Jika plugin lain memuat salinannya lebih dulu, plugin ini berjalan dengan salinan itu, menampilkan peringatan di admin, dan mencatat lokasi salinan lain di log. Perbarui kedua plugin, atau nonaktifkan plugin lain itu. Library bawaan akan diberi namespace sendiri sebelum ada plugin CoolPay kedua untuk WordPress.
 
 **Melihat log**
 
@@ -134,11 +146,13 @@ vendor/bin/phpcs                 # WordPress-Extra + PHPCompatibilityWP (PHP 7.4
 bin/build-zip.sh                 # dist/coolpay-for-woocommerce-<versi>.zip
 ```
 
+Zip rilis membawa tepat commit `coolpay-php` yang tercatat di `composer.json` (`extra.coolpay-php.commit`, sama dengan `composer.lock`). `bin/build-zip.sh` berhenti jika `../coolpay-php` ada di commit lain. Untuk pindah ke versi library yang lebih baru: ubah commit tersebut, jalankan `composer update coolpay-id/coolpay-php`, uji, lalu commit.
+
 Uji end-to-end (Playwright) ada di folder `e2e/` dan berjalan terhadap situs WordPress lokal serta sandbox CoolPay:
 
 ```bash
 cd e2e && npm ci
-npx playwright test        # berurutan, satu worker; sekitar 12 menit karena menunggu sesi 10 menit kedaluwarsa
+npx playwright test        # berurutan, satu worker; sekitar 13 menit karena menunggu sesi 10 menit kedaluwarsa
 ```
 
 Login ke wp-admin dan ke dashboard CoolPay dilakukan sekali di `e2e/global-setup.ts`, di luar trace tes. Sesinya disimpan di `e2e/.auth/` (mode 600, tidak masuk git), jadi tidak ada tes yang mengetik kata sandi.
