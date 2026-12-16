@@ -46,18 +46,56 @@ final class FakeOrder implements CoolPay_WC_Order_Interface {
 	 * @param string $status     WooCommerce status.
 	 * @param string $session_id Session ID.
 	 */
-	public function __construct( $id, $amount, $status = 'pending', $session_id = 'sess-1' ) {
+	public function __construct( $id, $amount, $status = 'pending', $session_id = 'sess-1', $mode = 'sandbox' ) {
 		$this->session_id = $session_id;
 		$this->state      = array(
-			'id'                 => $id,
-			'status'             => $status,
-			'paid'               => false,
-			'paid_reference'     => '',
-			'amount'             => $amount,
-			'mode'               => 'sandbox',
-			'processed'          => array(),
-			'session_expires_at' => time() + 3600,
+			'id'             => $id,
+			'status'         => $status,
+			'paid'           => false,
+			'paid_reference' => '',
+			'amount'         => $amount,
+			'currency'       => 'IDR',
+			'sessions'       => null === $session_id ? array() : array(
+				array(
+					'id'         => $session_id,
+					'mode'       => $mode,
+					'amount'     => $amount,
+					'expires_at' => time() + 3600,
+					'attempt'    => 1,
+					'status'     => 'open',
+				),
+			),
+			'processed'      => array(),
 		);
+	}
+
+	/**
+	 * Adds a session (a newer attempt) to the order.
+	 */
+	public function add_session( $id, array $fields = array() ) {
+		$this->state['sessions'][] = $fields + array(
+			'id'         => $id,
+			'mode'       => 'sandbox',
+			'amount'     => $this->state['amount'],
+			'expires_at' => time() + 3600,
+			'attempt'    => count( $this->state['sessions'] ) + 1,
+			'status'     => 'open',
+		);
+		return $this;
+	}
+
+	public function update_session_statuses( array $statuses ) {
+		$this->state['sessions'] = CoolPay_WC_Sessions::with_statuses( $this->state['sessions'], $statuses );
+	}
+
+	public function note_ignored_live_payment( array $event ) {
+		$key = 'IGNORED_LIVE:' . CoolPay_WC_Payment_State::event_key( $event );
+		if ( in_array( $key, $this->state['processed'], true ) ) {
+			return false;
+		}
+		$this->state['processed'][] = $key;
+		$this->notes[]              = 'ignored live ' . $event['reference'] . ' ' . $event['amount'];
+		return true;
 	}
 
 	/**
@@ -83,10 +121,6 @@ final class FakeOrder implements CoolPay_WC_Order_Interface {
 	 *
 	 * @return string
 	 */
-	public function get_session_id() {
-		return $this->session_id;
-	}
-
 	/**
 	 * Applies a decision.
 	 *

@@ -22,6 +22,9 @@ final class CoolPay_WC_Order_Adapter implements CoolPay_WC_Order_Interface {
 	const META_SESSION_AMOUNT     = '_coolpay_session_amount';
 	const META_SESSION_HASH       = '_coolpay_session_hash';
 	const META_SESSION_ATTEMPT    = '_coolpay_session_attempt';
+	const META_SESSIONS           = '_coolpay_sessions';
+	const META_LAST_CHECKED       = '_coolpay_last_checked';
+	const META_SETTLED            = '_coolpay_settled';
 	const META_MODE               = '_coolpay_mode';
 	const META_MERCHANT_REF       = '_coolpay_merchant_ref';
 	const META_PROCESSED          = '_coolpay_processed_events';
@@ -70,12 +73,69 @@ final class CoolPay_WC_Order_Adapter implements CoolPay_WC_Order_Interface {
 	}
 
 	/**
-	 * The checkout session ID stored with the order.
+	 * Every CoolPay checkout session of the order (see CoolPay_WC_Sessions). An order from before the list existed
+	 * has only the single session fields: that session is the list.
 	 *
-	 * @return string
+	 * @param WC_Order $order Order.
+	 * @return array
 	 */
-	public function get_session_id() {
-		return (string) $this->order->get_meta( self::META_SESSION_ID );
+	public static function sessions( WC_Order $order ) {
+		$list = CoolPay_WC_Sessions::normalize( $order->get_meta( self::META_SESSIONS ) );
+		if ( array() === $list ) {
+			$id = (string) $order->get_meta( self::META_SESSION_ID );
+			if ( '' !== $id ) {
+				$list = CoolPay_WC_Sessions::normalize(
+					array(
+						array(
+							'id'         => $id,
+							'mode'       => (string) $order->get_meta( self::META_MODE ),
+							'amount'     => (int) $order->get_meta( self::META_SESSION_AMOUNT ),
+							'expires_at' => (int) $order->get_meta( self::META_SESSION_EXPIRES_AT ),
+							'attempt'    => (int) $order->get_meta( self::META_SESSION_ATTEMPT ),
+						),
+					)
+				);
+			}
+		}
+		return $list;
+	}
+
+	/**
+	 * Saves the statuses read from CoolPay for some of the order's sessions.
+	 *
+	 * @param array $statuses Session ID => `open`|`completed`|`expired`.
+	 */
+	public function update_session_statuses( array $statuses ) {
+		$this->order->update_meta_data( self::META_SESSIONS, CoolPay_WC_Sessions::with_statuses( self::sessions( $this->order ), $statuses ) );
+		$this->order->save();
+	}
+
+	/**
+	 * Adds a staff-only note for a live payment that was ignored because the store is in test mode, once per
+	 * payment reference.
+	 *
+	 * @param array $event Callback body.
+	 * @return bool Whether a note was added.
+	 */
+	public function note_ignored_live_payment( array $event ) {
+		$key       = 'IGNORED_LIVE:' . CoolPay_WC_Payment_State::event_key( $event );
+		$processed = $this->order->get_meta( self::META_PROCESSED );
+		$processed = is_array( $processed ) ? $processed : array();
+		if ( in_array( $key, $processed, true ) ) {
+			return false;
+		}
+		$processed[] = $key;
+		$this->order->update_meta_data( self::META_PROCESSED, array_slice( array_values( array_unique( $processed ) ), -self::MAX_PROCESSED ) );
+		$this->order->save();
+		$this->order->add_order_note(
+			sprintf(
+				/* translators: 1: CoolPay payment reference, 2: amount paid. */
+				__( 'CoolPay sent a LIVE payment for this order (reference %1$s, %2$s), but the store is in test mode, so the order was not changed. This may be real money: check the payment in the CoolPay dashboard, then switch the store to Live or process the order by hand.', 'coolpay-for-woocommerce' ),
+				(string) ( $event['reference'] ?? '' ),
+				self::money( $event['amount'] ?? null )
+			)
+		);
+		return true;
 	}
 
 	/**
@@ -91,18 +151,16 @@ final class CoolPay_WC_Order_Adapter implements CoolPay_WC_Order_Interface {
 		} catch ( InvalidArgumentException $e ) {
 			$amount = -1;
 		}
-		$expires_at = (int) $this->order->get_meta( self::META_SESSION_EXPIRES_AT );
-		$mode       = (string) $this->order->get_meta( self::META_MODE );
-		$processed  = $this->order->get_meta( self::META_PROCESSED );
+		$processed = $this->order->get_meta( self::META_PROCESSED );
 
 		return array(
-			'status'             => $status,
-			'paid'               => '' !== $paid_reference || $this->order->is_paid() || 'refunded' === $status,
-			'paid_reference'     => $paid_reference,
-			'amount'             => $amount,
-			'mode'               => '' === $mode ? null : $mode,
-			'processed'          => is_array( $processed ) ? $processed : array(),
-			'session_expires_at' => $expires_at > 0 ? $expires_at : null,
+			'status'         => $status,
+			'paid'           => '' !== $paid_reference || $this->order->is_paid() || 'refunded' === $status,
+			'paid_reference' => $paid_reference,
+			'amount'         => $amount,
+			'currency'       => (string) $this->order->get_currency(),
+			'sessions'       => self::sessions( $this->order ),
+			'processed'      => is_array( $processed ) ? $processed : array(),
 		);
 	}
 
@@ -170,16 +228,24 @@ final class CoolPay_WC_Order_Adapter implements CoolPay_WC_Order_Interface {
 
 			case CoolPay_WC_Payment_State::HOLD:
 				$order->update_meta_data( self::META_MISMATCH_REFERENCE, $reference );
-				$order->update_status(
-					'on-hold',
-					sprintf(
+				if ( 'currency_mismatch' === $decision['reason'] ) {
+					$note = sprintf(
+						/* translators: 1: CoolPay payment reference, 2: amount paid in rupiah, 3: currency code of the order. */
+						__( 'CoolPay payment %1$s of %2$s was received, but this order is in %3$s and CoolPay only takes rupiah. The order is on hold: check the amount before processing it.', 'coolpay-for-woocommerce' ),
+						$reference,
+						self::money( $event['amount'] ?? null ),
+						(string) $order->get_currency()
+					);
+				} else {
+					$note = sprintf(
 						/* translators: 1: CoolPay payment reference, 2: amount of the payment, 3: order total. */
 						__( 'CoolPay payment %1$s is for %2$s, but the order total is %3$s. Check the order before processing it.', 'coolpay-for-woocommerce' ),
 						$reference,
 						self::money( $event['amount'] ?? null ),
 						self::money( $this->get_state()['amount'] )
-					) . $suffix
-				);
+					);
+				}
+				$order->update_status( 'on-hold', $note . $suffix );
 				break;
 
 			case CoolPay_WC_Payment_State::FAIL:
@@ -204,7 +270,7 @@ final class CoolPay_WC_Order_Adapter implements CoolPay_WC_Order_Interface {
 				break;
 
 			default:
-				if ( in_array( $decision['reason'], array( 'mode_mismatch', 'merchant_mismatch' ), true ) ) {
+				if ( in_array( $decision['reason'], array( 'mode_mismatch' ), true ) ) {
 					$order->add_order_note( $this->note_for( $decision['reason'], $event ) );
 				} elseif ( ! empty( $decision['record'] ) ) {
 					$order->save();
@@ -240,9 +306,6 @@ final class CoolPay_WC_Order_Adapter implements CoolPay_WC_Order_Interface {
 			case 'mode_mismatch':
 				/* translators: %s: CoolPay payment reference. */
 				return sprintf( __( 'A CoolPay callback for payment %s was ignored: its mode (test or live) does not match the secret key in the settings.', 'coolpay-for-woocommerce' ), $reference );
-			case 'merchant_mismatch':
-				/* translators: %s: CoolPay payment reference. */
-				return sprintf( __( 'A CoolPay callback for payment %s was ignored: it is for another merchant code.', 'coolpay-for-woocommerce' ), $reference );
 		}
 		return '';
 	}

@@ -24,16 +24,39 @@ final class PaymentStateTest extends TestCase {
 	 * @return array
 	 */
 	private function order( array $overrides = array() ) {
+		// `mode`: the mode of the order's one session (null: no session).
+		$mode = array_key_exists( 'mode', $overrides ) ? $overrides['mode'] : 'sandbox';
+		unset( $overrides['mode'] );
 		return array_replace(
 			array(
 				'status'         => 'pending',
 				'paid'           => false,
 				'paid_reference' => '',
 				'amount'         => 60000,
-				'mode'           => 'sandbox',
+				'currency'       => 'IDR',
+				'sessions'       => null === $mode ? array() : array( $this->session( 'sess-1', $mode ) ),
 				'processed'      => array(),
 			),
 			$overrides
+		);
+	}
+
+	/**
+	 * A session of the order.
+	 *
+	 * @param string $id     Session ID.
+	 * @param string $mode   Mode.
+	 * @param int    $amount Amount.
+	 * @return array
+	 */
+	private function session( $id, $mode = 'sandbox', $amount = 60000 ) {
+		return array(
+			'id'         => $id,
+			'mode'       => $mode,
+			'amount'     => $amount,
+			'expires_at' => time() + 3600,
+			'attempt'    => 1,
+			'status'     => 'open',
 		);
 	}
 
@@ -134,8 +157,53 @@ final class PaymentStateTest extends TestCase {
 	public function test_expired_cancels_only_when_the_session_ended(): void {
 		$this->assertDecision( 'cancel', 'expired', CoolPay_WC_Payment_State::decide( $this->order( array( 'session_ended' => true ) ), $this->event( 'EXPIRED' ), self::CONFIG ) );
 		$this->assertDecision( 'note', 'session_open', CoolPay_WC_Payment_State::decide( $this->order( array( 'session_ended' => false ) ), $this->event( 'EXPIRED' ), self::CONFIG ) );
-		// Unknown session state: the bill expired, the order is cancelled; a late payment still wins.
-		$this->assertDecision( 'cancel', 'expired', CoolPay_WC_Payment_State::decide( $this->order(), $this->event( 'EXPIRED' ), self::CONFIG ) );
+		// Unknown session state: a bill expired, but another one may still be paid. Never cancel on a guess.
+		$this->assertDecision( 'note', 'session_open', CoolPay_WC_Payment_State::decide( $this->order(), $this->event( 'EXPIRED' ), self::CONFIG ) );
+	}
+
+	public function test_failed_bill_never_cancels_the_order(): void {
+		// Bill-level: WooCommerce "failed" (still payable, no restock), never "cancelled", whatever the sessions.
+		foreach ( array( true, false, null ) as $ended ) {
+			$this->assertDecision( 'fail', 'failed', CoolPay_WC_Payment_State::decide( $this->order( array( 'session_ended' => $ended ) ), $this->event( 'FAILED' ), self::CONFIG ) );
+		}
+		// A later payment on the failed order still completes it.
+		$this->assertDecision( 'complete', 'paid', CoolPay_WC_Payment_State::decide( $this->order( array( 'status' => 'failed' ) ), $this->event( 'PAID', 'TEST-0008' ), self::CONFIG ) );
+		// An expired bill on a failed order is only a note.
+		$this->assertDecision( 'note', 'not_pending', CoolPay_WC_Payment_State::decide( $this->order( array( 'status' => 'failed', 'session_ended' => true ) ), $this->event( 'EXPIRED' ), self::CONFIG ) );
+	}
+
+	public function test_paid_event_for_a_non_rupiah_order_is_held_never_completed(): void {
+		foreach ( array( 'USD', 'idr ', '', null ) as $currency ) {
+			$this->assertDecision( 'hold', 'currency_mismatch', CoolPay_WC_Payment_State::decide( $this->order( array( 'currency' => $currency ) ), $this->event( 'PAID' ), self::CONFIG ) );
+		}
+		$this->assertDecision( 'complete', 'paid', CoolPay_WC_Payment_State::decide( $this->order( array( 'currency' => 'idr' ) ), $this->event( 'PAID' ), self::CONFIG ) );
+	}
+
+	public function test_order_without_a_session_of_this_site_is_never_changed(): void {
+		foreach ( array( 'PAID', 'FAILED', 'EXPIRED' ) as $status ) {
+			$this->assertDecision( 'ignore', 'no_session', CoolPay_WC_Payment_State::decide( $this->order( array( 'mode' => null, 'session_ended' => true ) ), $this->event( $status ), self::CONFIG ) );
+		}
+	}
+
+	public function test_paid_needs_a_session_of_the_same_mode_and_amount(): void {
+		// The order total is Rp 60.000 but its only session was created for Rp 55.000.
+		$order = $this->order( array( 'sessions' => array( $this->session( 'sess-1', 'sandbox', 55000 ) ) ) );
+		$this->assertDecision( 'hold', 'amount_mismatch', CoolPay_WC_Payment_State::decide( $order, $this->event( 'PAID' ), self::CONFIG ) );
+
+		// A second session for the new total: paid.
+		$order['sessions'][] = $this->session( 'sess-2' );
+		$this->assertDecision( 'complete', 'paid', CoolPay_WC_Payment_State::decide( $order, $this->event( 'PAID' ), self::CONFIG ) );
+	}
+
+	public function test_result_of_a_session_that_is_not_one_of_the_orders_is_ignored(): void {
+		$this->assertDecision( 'ignore', 'stale_session', CoolPay_WC_Payment_State::decide( $this->order(), $this->event( 'PAID', 'TEST-0007', array( 'session_id' => 'sess-other' ) ), self::CONFIG ) );
+		$this->assertDecision( 'ignore', 'stale_session', CoolPay_WC_Payment_State::decide( $this->order( array( 'session_ended' => true ) ), $this->event( 'EXPIRED', 'session-x', array( 'session_id' => 'sess-other' ) ), self::CONFIG ) );
+	}
+
+	public function test_payment_on_an_older_session_pays_the_order(): void {
+		$order               = $this->order();
+		$order['sessions'][] = $this->session( 'sess-2' );
+		$this->assertDecision( 'complete', 'paid', CoolPay_WC_Payment_State::decide( $order, $this->event( 'PAID', 'TEST-0007', array( 'session_id' => 'sess-1' ) ), self::CONFIG ) );
 	}
 
 	public function test_failed_or_expired_leave_non_pending_orders_alone(): void {
@@ -174,14 +242,9 @@ final class PaymentStateTest extends TestCase {
 		$this->assertDecision( 'complete', 'paid', CoolPay_WC_Payment_State::decide( $this->order(), $this->event( 'PAID', 'TEST-0007', array( 'mode' => 'sandbox' ) ), self::CONFIG ) );
 	}
 
-	public function test_merchant_code_must_match_when_configured(): void {
-		$this->assertDecision( 'ignore', 'merchant_mismatch', CoolPay_WC_Payment_State::decide( $this->order(), $this->event( 'PAID', 'TEST-0007', array( 'merchant_code' => 'MRC-1111111' ) ), self::CONFIG ) );
-		$this->assertDecision( 'complete', 'paid', CoolPay_WC_Payment_State::decide( $this->order(), $this->event( 'PAID', 'TEST-0007', array( 'merchant_code' => 'mrc-7606899' ) ), self::CONFIG ) );
-		$unset = array(
-			'mode'          => 'sandbox',
-			'merchant_code' => '',
-		);
-		$this->assertDecision( 'complete', 'paid', CoolPay_WC_Payment_State::decide( $this->order(), $this->event( 'PAID', 'TEST-0007', array( 'merchant_code' => 'MRC-1111111' ) ), $unset ) );
+	public function test_merchant_code_never_drops_a_payment(): void {
+		// The signature already proves the merchant: another code than expected is applied (the processor warns).
+		$this->assertDecision( 'complete', 'paid', CoolPay_WC_Payment_State::decide( $this->order(), $this->event( 'PAID', 'TEST-0007', array( 'merchant_code' => 'MRC-1111111' ) ), self::CONFIG ) );
 	}
 
 	public function test_unknown_status_is_ignored(): void {

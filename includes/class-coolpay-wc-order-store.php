@@ -12,12 +12,16 @@ use Automattic\WooCommerce\Utilities\OrderUtil;
 use CoolPay\Exception\CoolPayException;
 
 /**
- * Finds orders by merchant_ref (HPOS-safe), locks them with a database lock, and reads checkout sessions.
+ * Finds orders by merchant_ref (HPOS-safe), locks them with a database lock, and reads checkout sessions (never for a callback).
  */
 final class CoolPay_WC_Order_Store implements CoolPay_WC_Order_Store_Interface {
 
-	/** Seconds to wait for the order lock. */
-	const LOCK_WAIT = 10;
+	/**
+	 * Seconds to wait for the order lock. CoolPay drops a callback delivery after 10 seconds (and holds the queue of
+	 * the merchant until it is retried), so a callback must answer well within that: a busy order answers 503 and
+	 * CoolPay sends the callback again.
+	 */
+	const LOCK_WAIT = 3;
 
 	/** Seconds after which a fallback option lock is considered stale. */
 	const LOCK_STALE = 60;
@@ -30,7 +34,7 @@ final class CoolPay_WC_Order_Store implements CoolPay_WC_Order_Store_Interface {
 	private $logger;
 
 	/**
-	 * Lock names held by this request, by order ID: `db` (GET_LOCK) or `option`.
+	 * Locks held by this request, by order ID: `db` (GET_LOCK) or `option:<token>` (the row value).
 	 *
 	 * @var array
 	 */
@@ -80,13 +84,17 @@ final class CoolPay_WC_Order_Store implements CoolPay_WC_Order_Store_Interface {
 	}
 
 	/**
-	 * Takes the per-order lock: MySQL GET_LOCK, or an option row when GET_LOCK is not available.
+	 * Takes the per-order lock: MySQL GET_LOCK, or a row in the options table when GET_LOCK is not available. With a
+	 * replicated database (HyperDB, LudicrousDB) the lock and every read after it go to the primary.
 	 *
 	 * @param int $order_id Order ID.
 	 * @return bool
 	 */
 	public function lock( $order_id ) {
 		global $wpdb;
+		if ( method_exists( $wpdb, 'send_reads_to_masters' ) ) {
+			$wpdb->send_reads_to_masters();
+		}
 		$name = self::lock_name( $order_id );
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- a lock, never cached.
 		$got = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', $name, self::LOCK_WAIT ) );
@@ -98,22 +106,60 @@ final class CoolPay_WC_Order_Store implements CoolPay_WC_Order_Store_Interface {
 			return false;
 		}
 
-		// GET_LOCK is not available (another database engine): an option row, inserted atomically.
-		$option   = 'coolpay_wc_lock_' . (int) $order_id;
+		// GET_LOCK is not available (another database engine): a plain INSERT on the unique option_name key, so two
+		// requests can never both get it; a duplicate key means another request holds the lock.
+		$option   = self::option_lock_name( $order_id );
 		$deadline = microtime( true ) + self::LOCK_WAIT;
 		do {
-			if ( add_option( $option, time(), '', false ) ) {
-				$this->held[ $order_id ] = 'option';
+			$token = time() . '.' . wp_rand();
+			if ( $this->insert_option_lock( $option, $token ) ) {
+				$this->held[ $order_id ] = 'option:' . $token;
 				return true;
 			}
-			$since = (int) get_option( $option, 0 );
-			if ( $since > 0 && time() - $since > self::LOCK_STALE ) {
-				delete_option( $option );
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- a lock, never cached.
+			$held = (string) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", $option ) );
+			if ( '' !== $held && time() - (int) $held > self::LOCK_STALE ) {
+				// A lock left by a request that died: remove exactly that row, then try again.
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- a lock, never cached.
+				$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s", $option, $held ) );
 				continue;
 			}
 			usleep( 200000 );
 		} while ( microtime( true ) < $deadline );
 		return false;
+	}
+
+	/**
+	 * Inserts the fallback lock row. False when the row exists (duplicate key) or the insert failed.
+	 *
+	 * @param string $option Option name.
+	 * @param string $token  Value: start time and a random number.
+	 * @return bool
+	 */
+	private function insert_option_lock( $option, $token ) {
+		global $wpdb;
+		$suppress = $wpdb->suppress_errors( true );
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- a lock, never cached.
+		$inserted = $wpdb->query( $wpdb->prepare( "INSERT INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", $option, $token ) );
+		$error    = (string) $wpdb->last_error;
+		$wpdb->suppress_errors( $suppress );
+		if ( 1 === $inserted ) {
+			return true;
+		}
+		if ( '' !== $error && false === stripos( $error, 'duplicate' ) ) {
+			$this->logger->log( 'error', 'The order lock row could not be written: ' . $error );
+		}
+		return false;
+	}
+
+	/**
+	 * Option name of the fallback lock of an order.
+	 *
+	 * @param int $order_id Order ID.
+	 * @return string
+	 */
+	private static function option_lock_name( $order_id ) {
+		return 'coolpay_wc_lock_' . (int) $order_id;
 	}
 
 	/**
@@ -130,7 +176,9 @@ final class CoolPay_WC_Order_Store implements CoolPay_WC_Order_Store_Interface {
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- a lock, never cached.
 			$wpdb->get_var( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', self::lock_name( $order_id ) ) );
 		} else {
-			delete_option( 'coolpay_wc_lock_' . (int) $order_id );
+			// Only the row this request inserted.
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- a lock, never cached.
+			$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s", self::option_lock_name( $order_id ), substr( $this->held[ $order_id ], 7 ) ) );
 		}
 		unset( $this->held[ $order_id ] );
 	}
@@ -143,24 +191,53 @@ final class CoolPay_WC_Order_Store implements CoolPay_WC_Order_Store_Interface {
 	 */
 	public function load( $order_id ) {
 		$order = self::fresh_order( $order_id );
-		if ( ! $order instanceof WC_Order ) {
+		if ( ! $order instanceof WC_Order || 'trash' === $order->get_status() ) {
 			return null;
 		}
 		return new CoolPay_WC_Order_Adapter( $order );
 	}
 
 	/**
-	 * Reads a checkout session, or null when it cannot be read (logged).
+	 * Remembers the merchant code carried by a verified callback of a mode, and when it differs from the code seen
+	 * before, records the change for the admin notice.
+	 *
+	 * @param string $mode `sandbox` or `live`.
+	 * @param string $code Merchant code (upper case).
+	 * @return string The code known before ('' when none).
+	 */
+	public function remember_merchant_code( $mode, $code ) {
+		$codes = CoolPay_WC_Settings::merchant_codes();
+		$known = isset( $codes[ $mode ] ) ? (string) $codes[ $mode ] : '';
+		if ( $known === $code ) {
+			return $known;
+		}
+		$codes[ $mode ] = $code;
+		if ( '' !== $known ) {
+			$codes['changed'] = array(
+				'mode' => $mode,
+				'from' => $known,
+				'to'   => $code,
+				'at'   => time(),
+			);
+		}
+		update_option( CoolPay_WC_Settings::MERCHANT_CODES_OPTION, $codes, false );
+		return $known;
+	}
+
+	/**
+	 * Reads a checkout session with one short try (no retries), or null when it cannot be read (logged). Not used
+	 * by the callback path, which decides from stored data only.
 	 *
 	 * @param string $session_id Session ID.
+	 * @param string $profile    CoolPay_WC_Api::PROFILE_WEB_READ (customer's request) or PROFILE_POLL.
 	 * @return array|null
 	 */
-	public function fetch_session( $session_id ) {
+	public function fetch_session( $session_id, $profile = CoolPay_WC_Api::PROFILE_WEB_READ ) {
 		if ( '' === (string) $session_id ) {
 			return null;
 		}
 		try {
-			return CoolPay_WC_Api::client()->checkoutSessions->retrieve( (string) $session_id );
+			return CoolPay_WC_Api::client( null, $profile )->checkoutSessions->retrieve( (string) $session_id );
 		} catch ( CoolPayException $e ) {
 			$this->logger->log( 'warning', 'Reading checkout session ' . $session_id . ' failed: ' . $e->getMessage() );
 		} catch ( InvalidArgumentException $e ) {

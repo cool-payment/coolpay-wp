@@ -12,10 +12,11 @@ use CoolPay\Exception\UnexpectedValueException;
 use CoolPay\Webhook;
 
 /**
- * The one path every payment status takes into an order: a verified callback, or a session read with
- * `GET /v1/checkout/sessions/{id}` (thank-you page check and the polling fallback). Each event is decided by
- * CoolPay_WC_Payment_State under a per-order lock, so two concurrent callbacks cannot complete an order twice.
- * A browser event never reaches this class.
+ * The one path every payment status takes into an order: a verified callback, or session reads with
+ * `GET /v1/checkout/sessions/{id}` (thank-you page check, pay page, and the polling fallback). Each event is decided
+ * by CoolPay_WC_Payment_State under a per-order lock, so two concurrent callbacks cannot complete an order twice.
+ * A browser event never reaches this class. The callback path never calls the CoolPay API: CoolPay drops a delivery
+ * after 10 seconds, so a callback is decided from stored data only.
  */
 final class CoolPay_WC_Payment_Processor {
 
@@ -34,27 +35,44 @@ final class CoolPay_WC_Payment_Processor {
 	private $logger;
 
 	/**
-	 * `callback_secrets` (mode => callback secret, every saved valid secret), `mode` (the active mode,
-	 * `sandbox`|`live`), `merchant_code` (optional).
+	 * `callback_secrets` (mode => callback secret, every saved non-empty secret; one that cannot verify is
+	 * skipped and logged as a configuration fault), `mode` (the active mode, `sandbox`|`live`).
 	 *
 	 * @var array
 	 */
 	private $config;
 
 	/**
+	 * Limits the log lines of refused callbacks (anyone can send them), or null for no limit.
+	 *
+	 * @var CoolPay_WC_Log_Throttle|null
+	 */
+	private $throttle;
+
+	/**
+	 * Unix time source, for tests.
+	 *
+	 * @var callable
+	 */
+	private $clock;
+
+	/**
 	 * Constructor.
 	 *
-	 * @param CoolPay_WC_Order_Store_Interface $store  Order store.
-	 * @param CoolPay_WC_Logger_Interface      $logger Logger.
-	 * @param array                            $config `callback_secrets`, `mode`, `merchant_code`.
+	 * @param CoolPay_WC_Order_Store_Interface $store    Order store.
+	 * @param CoolPay_WC_Logger_Interface      $logger   Logger.
+	 * @param array                            $config   `callback_secrets`, `mode`.
+	 * @param CoolPay_WC_Log_Throttle|null     $throttle Limit for the log lines of refused callbacks.
+	 * @param callable|null                    $clock    Unix time source (tests); `time` by default.
 	 */
-	public function __construct( CoolPay_WC_Order_Store_Interface $store, CoolPay_WC_Logger_Interface $logger, array $config ) {
-		$this->store  = $store;
-		$this->logger = $logger;
-		$this->config = $config + array(
+	public function __construct( CoolPay_WC_Order_Store_Interface $store, CoolPay_WC_Logger_Interface $logger, array $config, $throttle = null, $clock = null ) {
+		$this->store    = $store;
+		$this->logger   = $logger;
+		$this->throttle = $throttle instanceof CoolPay_WC_Log_Throttle ? $throttle : null;
+		$this->clock    = is_callable( $clock ) ? $clock : 'time';
+		$this->config   = $config + array(
 			'callback_secrets' => array(),
 			'mode'             => 'sandbox',
-			'merchant_code'    => '',
 		);
 	}
 
@@ -83,7 +101,7 @@ final class CoolPay_WC_Payment_Processor {
 		$signature = null === $signature ? null : (string) $signature;
 		$mode      = $this->verifying_mode( $raw_body, $signature );
 		if ( null === $mode ) {
-			$this->logger->log( 'warning', 'Callback refused (401): no saved callback secret verifies the signature.' );
+			$this->log_refused();
 			return self::response( 401, array( 'error' => 'invalid_signature' ) );
 		}
 
@@ -107,15 +125,14 @@ final class CoolPay_WC_Payment_Processor {
 			$this->logger->log( 'warning', sprintf( 'Callback %s (%s) ignored: signed with the %s callback secret but its sandbox flag is %s.', $reference, $merchant_ref, $mode, is_bool( $sandbox ) ? ( $sandbox ? 'true' : 'false' ) : 'missing' ) );
 			return self::ignored( 'mode_mismatch' );
 		}
+		$this->learn_merchant_code( $mode, $event );
+
 		if ( $mode !== $this->config['mode'] ) {
 			$this->logger->log( 'warning', sprintf( 'Callback %s (%s) ignored: it is a %s callback and the store is in %s mode.', $reference, $merchant_ref, $mode, $this->config['mode'] ) );
+			if ( 'live' === $mode && CoolPay_WC_Payment_State::STATUS_PAID === strtoupper( (string) $event['status'] ) ) {
+				$this->note_ignored_live_payment( $merchant_ref, $event );
+			}
 			return self::ignored( 'inactive_mode' );
-		}
-
-		$merchant_code = trim( (string) $this->config['merchant_code'] );
-		if ( '' !== $merchant_code && isset( $event['merchant_code'] ) && 0 !== strcasecmp( $merchant_code, (string) $event['merchant_code'] ) ) {
-			$this->logger->log( 'warning', sprintf( 'Callback %s (%s) ignored: merchant code %s is not %s.', $reference, $merchant_ref, (string) $event['merchant_code'], $merchant_code ) );
-			return self::ignored( 'merchant_mismatch' );
 		}
 
 		try {
@@ -153,53 +170,132 @@ final class CoolPay_WC_Payment_Processor {
 	 */
 	private function verifying_mode( $raw_body, $signature ) {
 		foreach ( (array) $this->config['callback_secrets'] as $mode => $secret ) {
-			if ( in_array( $mode, array( 'sandbox', 'live' ), true ) && is_string( $secret ) && '' !== $secret
-				&& Webhook::verifySignature( $raw_body, $signature, $secret ) ) {
-				return $mode;
+			if ( ! in_array( $mode, array( 'sandbox', 'live' ), true ) || ! is_string( $secret ) || '' === trim( $secret ) ) {
+				continue;
+			}
+			$field = 'sandbox' === $mode ? 'test_callback_secret' : 'live_callback_secret';
+			if ( Webhook::secretMode( $secret ) !== $mode ) {
+				$this->log_config_fault( $mode, $field );
+				continue;
+			}
+			try {
+				if ( Webhook::verifySignature( $raw_body, $signature, $secret ) ) {
+					return $mode;
+				}
+			} catch ( InvalidArgumentException $e ) {
+				$this->log_config_fault( $mode, $field );
 			}
 		}
 		return null;
 	}
 
 	/**
-	 * Applies the state of a checkout session read with `GET /v1/checkout/sessions/{id}`: a completed session
-	 * completes the order from its paid payment, an expired one cancels a pending order. An open session
-	 * changes nothing.
+	 * Logs a saved callback secret that cannot verify anything (a configuration fault), naming the setting, never
+	 * the value. At most a few lines a minute.
 	 *
-	 * @param int    $order_id Order ID.
-	 * @param array  $session  Session from the API.
-	 * @param string $source   `status_check` or `poll`.
-	 * @return array|null The decision, or null when nothing was applied.
+	 * @param string $mode  `sandbox` or `live`.
+	 * @param string $field Setting name.
 	 */
-	public function sync_session( $order_id, array $session, $source = 'status_check' ) {
-		$paid = self::event_from_session( $session );
-		if ( null !== $paid ) {
-			return $this->process_event( $order_id, $paid, $source, $session );
-		}
-		if ( 'expired' === ( $session['status'] ?? '' ) ) {
-			$expired = array(
-				'event'         => 'session.expired',
-				'reference'     => 'session-' . (string) ( $session['id'] ?? '' ),
-				'status'        => CoolPay_WC_Payment_State::STATUS_EXPIRED,
-				'amount'        => isset( $session['amount'] ) ? (int) $session['amount'] : null,
-				'sandbox'       => self::session_sandbox( $session ),
-				'merchant_code' => null,
+	private function log_config_fault( $mode, $field ) {
+		$hit = null === $this->throttle ? array( 'log' => true ) : $this->throttle->hit( 'unusable_secret_' . $mode );
+		if ( $hit['log'] ) {
+			$this->logger->log(
+				'error',
+				sprintf(
+					'The saved %s callback secret (setting %s) is not usable: it must start with %s and have no spaces or line breaks inside. It is skipped, so %s callbacks are refused until it is saved again.',
+					$mode,
+					$field,
+					'sandbox' === $mode ? 'cp_test_whsec_' : 'cp_live_whsec_',
+					$mode
+				)
 			);
-			return $this->process_event( $order_id, $expired, $source, $session );
 		}
-		return null;
 	}
 
 	/**
-	 * Decides and applies one event under the order lock.
+	 * Applies checkout sessions of an order read with `GET /v1/checkout/sessions/{id}`, under the order lock:
+	 * a completed session completes the order from its paid payment (also an older session the customer paid after
+	 * a newer one was created); a pending order is cancelled only when every one of its sessions has expired. Reads
+	 * of a session that is not one of the order's sessions are ignored. Open sessions change nothing.
 	 *
-	 * @param int        $order_id Order ID.
-	 * @param array      $event    Event: callback body or a payment from a session.
-	 * @param string     $source   `callback`, `status_check`, or `poll`.
-	 * @param array|null $session  The checkout session when the caller already read it.
+	 * @param int    $order_id Order ID.
+	 * @param array  $reads    Sessions from the API (each with `id` and `status`).
+	 * @param string $source   `status_check` or `poll`.
+	 * @return array|null|false The decision, null when nothing was applied, false when the order lock was busy.
+	 */
+	public function sync_sessions( $order_id, array $reads, $source = 'status_check' ) {
+		if ( ! $this->store->lock( $order_id ) ) {
+			$this->logger->log( 'warning', sprintf( 'Order %d is locked by another request; the session check runs again later.', $order_id ) );
+			return false;
+		}
+
+		try {
+			$order = $this->store->load( $order_id );
+			if ( null === $order ) {
+				return null;
+			}
+			$known    = CoolPay_WC_Sessions::ids( $order->get_state()['sessions'] ?? array() );
+			$statuses = array();
+			$payments = array();
+			foreach ( $reads as $session ) {
+				$id = is_array( $session ) ? (string) ( $session['id'] ?? '' ) : '';
+				if ( '' === $id || ! in_array( $id, $known, true ) ) {
+					$this->logger->log( 'warning', sprintf( 'Order %d: session %s is not one of its sessions; ignored.', $order_id, $id ) );
+					continue;
+				}
+				$status = (string) ( $session['status'] ?? '' );
+				if ( in_array( $status, array( CoolPay_WC_Sessions::OPEN, CoolPay_WC_Sessions::COMPLETED, CoolPay_WC_Sessions::EXPIRED ), true ) ) {
+					$statuses[ $id ] = $status;
+				}
+				$paid = self::event_from_session( $session );
+				if ( null !== $paid ) {
+					$payments[] = $paid;
+				}
+			}
+			if ( array() !== $statuses ) {
+				$order->update_session_statuses( $statuses );
+			}
+
+			$decision = null;
+			foreach ( $payments as $paid ) {
+				$result   = $this->decide_and_apply( $order, $order->get_state(), $paid, $source );
+				$decision = null === $decision || CoolPay_WC_Payment_State::COMPLETE === $result['action'] ? $result : $decision;
+			}
+			if ( null !== $decision ) {
+				return $decision;
+			}
+
+			$state = $order->get_state();
+			if ( 'pending' === ( $state['status'] ?? '' ) && empty( $state['paid'] )
+				&& CoolPay_WC_Sessions::all_expired( $state['sessions'] ?? array(), (string) $this->config['mode'], $this->now() ) ) {
+				$sessions               = CoolPay_WC_Sessions::normalize( $state['sessions'] );
+				$newest                 = end( $sessions );
+				$expired                = array(
+					'event'      => 'session.expired',
+					'reference'  => 'session-' . $newest['id'],
+					'status'     => CoolPay_WC_Payment_State::STATUS_EXPIRED,
+					'amount'     => $newest['amount'],
+					'sandbox'    => 'sandbox' === $this->config['mode'],
+					'session_id' => $newest['id'],
+				);
+				$state['session_ended'] = true;
+				return $this->decide_and_apply( $order, $state, $expired, $source );
+			}
+			return null;
+		} finally {
+			$this->store->unlock( $order_id );
+		}
+	}
+
+	/**
+	 * Decides and applies one callback event under the order lock, from stored data only (no CoolPay call).
+	 *
+	 * @param int    $order_id Order ID.
+	 * @param array  $event    Callback body.
+	 * @param string $source   `callback`.
 	 * @return array|null The decision, or null when the order lock could not be taken.
 	 */
-	public function process_event( $order_id, array $event, $source, $session = null ) {
+	public function process_event( $order_id, array $event, $source ) {
 		if ( ! $this->store->lock( $order_id ) ) {
 			$this->logger->log( 'warning', sprintf( 'Order %d is locked by another request; %s %s not processed now.', $order_id, $event['status'] ?? '', $event['reference'] ?? '' ) );
 			return null;
@@ -208,6 +304,8 @@ final class CoolPay_WC_Payment_Processor {
 		try {
 			$order = $this->store->load( $order_id );
 			if ( null === $order ) {
+				// Deleted or in the trash: sending the callback again cannot change that.
+				$this->logger->log( 'warning', sprintf( 'Callback %s %s (amount %s) for order %d ignored: the order can no longer be loaded (deleted or in the trash).', (string) ( $event['status'] ?? '' ), (string) ( $event['reference'] ?? '' ), (string) ( $event['amount'] ?? '' ), $order_id ) );
 				return array(
 					'action' => CoolPay_WC_Payment_State::IGNORE,
 					'reason' => 'unknown_order',
@@ -215,26 +313,102 @@ final class CoolPay_WC_Payment_Processor {
 				);
 			}
 
-			$state  = $order->get_state();
-			$status = strtoupper( (string) ( $event['status'] ?? '' ) );
-			if ( CoolPay_WC_Payment_State::STATUS_EXPIRED === $status && 'pending' === ( $state['status'] ?? '' ) && empty( $state['paid'] ) ) {
-				if ( null === $session && '' !== $order->get_session_id() ) {
-					$session = $this->store->fetch_session( $order->get_session_id() );
-				}
-				$paid = is_array( $session ) ? self::event_from_session( $session ) : null;
-				if ( null !== $paid ) {
-					// Another bill of the session is paid: complete the order from it first.
-					$this->decide_and_apply( $order, $order->get_state(), $paid, 'status_check' );
-					$state = $order->get_state();
-				} else {
-					$state['session_ended'] = self::session_ended( $session, $state );
-				}
+			$state = $order->get_state();
+			if ( CoolPay_WC_Payment_State::STATUS_EXPIRED === strtoupper( (string) ( $event['status'] ?? '' ) ) ) {
+				// An expired bill cancels the order only when every session of the order has ended.
+				$state['session_ended'] = CoolPay_WC_Sessions::all_ended( $state['sessions'] ?? array(), $this->now() );
 			}
-
 			return $this->decide_and_apply( $order, $state, $event, $source );
 		} finally {
 			$this->store->unlock( $order_id );
 		}
+	}
+
+	/**
+	 * Leaves a staff-only note on an order when a verified live payment was ignored because the store is in test
+	 * mode, so real money is never only a log line. Only for an order that has a live session of this site.
+	 *
+	 * @param string $merchant_ref merchant_ref of the callback.
+	 * @param array  $event        Callback body.
+	 */
+	private function note_ignored_live_payment( $merchant_ref, array $event ) {
+		try {
+			$order_id = '' === $merchant_ref ? null : $this->store->find_order_id( $merchant_ref );
+			$order    = null === $order_id ? null : $this->store->load( $order_id );
+			if ( null === $order || ! CoolPay_WC_Sessions::has( $order->get_state()['sessions'] ?? array(), 'live' ) ) {
+				return;
+			}
+			if ( $order->note_ignored_live_payment( $event ) ) {
+				$this->logger->log( 'warning', sprintf( 'Order %d: staff note added for the ignored live payment %s.', $order->get_id(), (string) $event['reference'] ) );
+			}
+		} catch ( Throwable $e ) {
+			$this->logger->log( 'error', 'Could not note the ignored live payment ' . (string) $event['reference'] . ': ' . $e->getMessage() );
+		}
+	}
+
+	/**
+	 * Remembers the merchant code of a verified callback. The signature already proves the callback belongs to
+	 * this store's CoolPay account, so another code than before never drops the payment: it is a configuration
+	 * warning (log here, admin notice from the stored change) and the event is still applied.
+	 *
+	 * @param string $mode  Mode of the verifying secret.
+	 * @param array  $event Callback body.
+	 */
+	private function learn_merchant_code( $mode, array $event ) {
+		$code = isset( $event['merchant_code'] ) && is_string( $event['merchant_code'] ) ? strtoupper( trim( $event['merchant_code'] ) ) : '';
+		if ( 1 !== preg_match( '/^[A-Z0-9_-]{1,40}$/', $code ) ) {
+			return;
+		}
+		try {
+			$previous = $this->store->remember_merchant_code( $mode, $code );
+		} catch ( Throwable $e ) {
+			$this->logger->log( 'error', 'Could not save the merchant code of a callback: ' . $e->getMessage() );
+			return;
+		}
+		if ( '' !== $previous && $previous !== $code ) {
+			$this->logger->log(
+				'warning',
+				sprintf(
+					'Callback %s carries merchant code %s, earlier %s callbacks carried %s. It is signed with the saved %s callback secret, so it is applied. Check that this store uses one CoolPay account.',
+					(string) $event['reference'],
+					$code,
+					$mode,
+					$previous,
+					$mode
+				)
+			);
+		}
+	}
+
+	/**
+	 * Logs a refused callback, at most a few lines a minute (anyone can send unsigned requests).
+	 */
+	private function log_refused() {
+		$hit = null === $this->throttle ? array(
+			'log'        => true,
+			'suppressed' => 0,
+			'last'       => false,
+		) : $this->throttle->hit( 'refused_callback' );
+		if ( ! $hit['log'] ) {
+			return;
+		}
+		$message = 'Callback refused (401): no saved callback secret verifies the signature.';
+		if ( $hit['suppressed'] > 0 ) {
+			$message .= sprintf( ' %d more refused callback(s) in the previous minute were not logged.', $hit['suppressed'] );
+		}
+		if ( $hit['last'] ) {
+			$message .= ' Further refused callbacks this minute are not logged.';
+		}
+		$this->logger->log( 'warning', $message );
+	}
+
+	/**
+	 * Now.
+	 *
+	 * @return int
+	 */
+	private function now() {
+		return (int) call_user_func( $this->clock );
 	}
 
 	/**
@@ -251,17 +425,17 @@ final class CoolPay_WC_Payment_Processor {
 			return null;
 		}
 		return array(
-			'event'         => 'payment.succeeded',
-			'reference'     => (string) $payment['reference'],
-			'status'        => CoolPay_WC_Payment_State::STATUS_PAID,
-			'merchant_ref'  => (string) ( $payment['merchant_ref'] ?? ( $session['merchant_ref'] ?? '' ) ),
-			'amount'        => isset( $payment['amount'] ) ? (int) $payment['amount'] : null,
-			'fee'           => isset( $payment['fee'] ) ? (int) $payment['fee'] : null,
-			'total_paid'    => isset( $payment['total_paid'] ) ? (int) $payment['total_paid'] : null,
-			'method'        => (string) ( $payment['method'] ?? '' ),
-			'paid_at'       => isset( $payment['paid_at'] ) ? (string) $payment['paid_at'] : null,
-			'sandbox'       => isset( $payment['sandbox'] ) ? (bool) $payment['sandbox'] : self::session_sandbox( $session ),
-			'merchant_code' => null,
+			'event'        => 'payment.succeeded',
+			'reference'    => (string) $payment['reference'],
+			'status'       => CoolPay_WC_Payment_State::STATUS_PAID,
+			'merchant_ref' => (string) ( $payment['merchant_ref'] ?? ( $session['merchant_ref'] ?? '' ) ),
+			'amount'       => isset( $payment['amount'] ) ? (int) $payment['amount'] : null,
+			'fee'          => isset( $payment['fee'] ) ? (int) $payment['fee'] : null,
+			'total_paid'   => isset( $payment['total_paid'] ) ? (int) $payment['total_paid'] : null,
+			'method'       => (string) ( $payment['method'] ?? '' ),
+			'paid_at'      => isset( $payment['paid_at'] ) ? (string) $payment['paid_at'] : null,
+			'sandbox'      => isset( $payment['sandbox'] ) ? (bool) $payment['sandbox'] : self::session_sandbox( $session ),
+			'session_id'   => (string) ( $session['id'] ?? '' ),
 		);
 	}
 
@@ -290,29 +464,6 @@ final class CoolPay_WC_Payment_Processor {
 			)
 		);
 		return $decision;
-	}
-
-	/**
-	 * Whether the checkout session of an order has ended: from the session read when available, otherwise from
-	 * the stored expiry time; null when unknown.
-	 *
-	 * @param array|null $session Session from the API.
-	 * @param array      $state   Order state.
-	 * @return bool|null
-	 */
-	private static function session_ended( $session, array $state ) {
-		if ( is_array( $session ) && isset( $session['status'] ) ) {
-			if ( 'expired' === $session['status'] ) {
-				return true;
-			}
-			if ( 'open' === $session['status'] ) {
-				return false;
-			}
-		}
-		if ( ! empty( $state['session_expires_at'] ) ) {
-			return time() >= (int) $state['session_expires_at'];
-		}
-		return null;
 	}
 
 	/**

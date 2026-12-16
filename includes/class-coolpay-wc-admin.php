@@ -111,6 +111,10 @@ final class CoolPay_WC_Admin {
 		if ( CoolPay_WC_Settings::secret_mode( CoolPay_WC_Settings::callback_secret( $mode ) ) !== $mode ) {
 			$message .= ' ' . __( 'The callback secret of this mode is not saved yet: without it, payments cannot be confirmed.', 'coolpay-for-woocommerce' );
 		}
+		$other = self::other_mode_warning( $mode );
+		if ( '' !== $other ) {
+			$message .= ' ' . $other;
+		}
 		wp_send_json_success(
 			array(
 				'message' => $message,
@@ -121,7 +125,30 @@ final class CoolPay_WC_Admin {
 	}
 
 	/**
-	 * Warnings that keep CoolPay from showing at checkout.
+	 * A warning when the callback secret of the other mode is not saved: callbacks of both modes arrive at the same
+	 * URL, and one that no saved secret verifies is refused (401) and holds the callback queue of the account.
+	 *
+	 * @param string $mode The mode in use.
+	 * @return string Empty when that secret is saved.
+	 */
+	public static function other_mode_warning( $mode ) {
+		$other = 'live' === $mode ? 'sandbox' : 'live';
+		if ( CoolPay_WC_Settings::secret_mode( CoolPay_WC_Settings::callback_secret( $other ) ) === $other ) {
+			return '';
+		}
+		$label = static function ( $value ) {
+			return 'live' === $value ? __( 'live', 'coolpay-for-woocommerce' ) : __( 'test', 'coolpay-for-woocommerce' );
+		};
+		return sprintf(
+			/* translators: 1: the other mode (test or live), 2: the mode in use. */
+			__( 'The callback secret of %1$s mode is not saved. CoolPay sends the callbacks of both modes to the same callback URL, so a %1$s mode callback will be refused and will hold the callback queue of your CoolPay account for up to an hour. Save the %1$s mode callback secret too, even if you only use %2$s mode.', 'coolpay-for-woocommerce' ),
+			$label( $other ),
+			$label( $mode )
+		);
+	}
+
+	/**
+	 * Warnings that keep CoolPay from showing at checkout, and configuration faults.
 	 */
 	public static function notices() {
 		if ( ! current_user_can( 'manage_woocommerce' ) || 'yes' !== CoolPay_WC_Settings::get( 'enabled', 'no' ) ) {
@@ -140,6 +167,21 @@ final class CoolPay_WC_Admin {
 			$messages[] = $url_error;
 		} elseif ( ! CoolPay_WC_Settings::is_configured() ) {
 			$messages[] = __( 'CoolPay is enabled but the secret key or the callback secret of the selected mode is missing, so it is hidden at checkout.', 'coolpay-for-woocommerce' );
+		} else {
+			$other = self::other_mode_warning( CoolPay_WC_Settings::mode() );
+			if ( '' !== $other ) {
+				$messages[] = $other;
+			}
+		}
+		$codes = CoolPay_WC_Settings::merchant_codes();
+		if ( isset( $codes['changed']['at'], $codes['changed']['from'], $codes['changed']['to'] ) && time() - (int) $codes['changed']['at'] < 7 * DAY_IN_SECONDS ) {
+			$messages[] = sprintf(
+				/* translators: 1: new merchant code, 2: earlier merchant code, 3: mode (test or live). */
+				__( 'CoolPay sent a payment status for merchant code %1$s (%3$s mode), while earlier ones were for %2$s. It was signed with your callback secret, so it was applied. Use one CoolPay account per store: check the keys in the CoolPay settings.', 'coolpay-for-woocommerce' ),
+				(string) $codes['changed']['to'],
+				(string) $codes['changed']['from'],
+				( 'live' === ( $codes['changed']['mode'] ?? '' ) ) ? __( 'live', 'coolpay-for-woocommerce' ) : __( 'test', 'coolpay-for-woocommerce' )
+			);
 		}
 		foreach ( $messages as $message ) {
 			printf( '<div class="notice notice-warning"><p>%s</p></div>', esc_html( $message ) );

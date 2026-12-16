@@ -105,12 +105,8 @@ class CoolPay_WC_Gateway extends WC_Payment_Gateway {
 				'pattern'     => '/^cp_live_whsec_[A-Za-z0-9_-]{8,256}$/',
 			),
 			'merchant_code'        => array(
-				'title'       => __( 'Merchant code (optional)', 'coolpay-for-woocommerce' ),
-				'type'        => 'safe_text',
-				'description' => __( 'Your merchant code in the CoolPay dashboard, for example MRC-1234567. When filled, callbacks for another merchant code are ignored.', 'coolpay-for-woocommerce' ),
-				'default'     => '',
-				'placeholder' => 'MRC-',
-				'desc_tip'    => true,
+				'title' => __( 'Merchant code', 'coolpay-for-woocommerce' ),
+				'type'  => 'coolpay_merchant_code',
 			),
 			'callback_url'         => array(
 				'title' => __( 'Callback URL', 'coolpay-for-woocommerce' ),
@@ -154,9 +150,10 @@ class CoolPay_WC_Gateway extends WC_Payment_Gateway {
 			'merchant_ref_prefix'  => array(
 				'title'       => __( 'Order reference prefix', 'coolpay-for-woocommerce' ),
 				'type'        => 'safe_text',
-				'description' => __( 'Put before the order ID in the CoolPay reference (merchant_ref), for example WC-123. Letters, digits, -, _, / and . only, at most 20 characters.', 'coolpay-for-woocommerce' ),
+				'description' => __( 'Put before the order ID in the CoolPay reference (merchant_ref), for example WC-123. Letters, digits, -, _, / and . only, at most 20 characters, ending with a character that is not a digit.', 'coolpay-for-woocommerce' )
+					. ' ' . __( 'Use one CoolPay account per store. A second store or a staging copy of this store must use its own prefix (for example STAGING-) or its own CoolPay account, so their orders are never mixed up.', 'coolpay-for-woocommerce' ),
 				'default'     => 'WC-',
-				'desc_tip'    => true,
+				'desc_tip'    => false,
 			),
 			'advanced_section'     => array(
 				'title' => __( 'Troubleshooting', 'coolpay-for-woocommerce' ),
@@ -182,8 +179,16 @@ class CoolPay_WC_Gateway extends WC_Payment_Gateway {
 		if ( 'yes' !== $this->enabled || ! CoolPay_WC_Settings::is_configured() || 'IDR' !== get_woocommerce_currency() ) {
 			return false;
 		}
+		// On the order-pay page the order already exists: its own currency counts, not the store's.
+		$pay_order_id = absint( get_query_var( 'order-pay' ) );
+		if ( $pay_order_id > 0 ) {
+			$pay_order = wc_get_order( $pay_order_id );
+			if ( $pay_order instanceof WC_Order && ! CoolPay_WC_Checkout_Session::is_rupiah( $pay_order ) ) {
+				return false;
+			}
+		}
 		$total = 0.0;
-		if ( absint( get_query_var( 'order-pay' ) ) > 0 || ( function_exists( 'WC' ) && WC()->cart ) ) {
+		if ( $pay_order_id > 0 || ( function_exists( 'WC' ) && WC()->cart ) ) {
 			$total = (float) $this->get_order_total();
 		}
 		if ( $total > 0 && ! CoolPay_WC_Session_Payload::amount_allowed( $total ) ) {
@@ -212,10 +217,17 @@ class CoolPay_WC_Gateway extends WC_Payment_Gateway {
 		}
 
 		try {
-			CoolPay_WC_Checkout_Session::ensure( $order, CoolPay_WC_Plugin::instance()->logger() );
+			$session = CoolPay_WC_Checkout_Session::ensure( $order, CoolPay_WC_Plugin::instance()->logger() );
 		} catch ( CoolPay_WC_Payment_Exception $e ) {
 			wc_add_notice( $e->getMessage(), 'error' );
 			return array( 'result' => 'failure' );
+		}
+		if ( null === $session ) {
+			// Paid on an earlier session of this order.
+			return array(
+				'result'   => 'success',
+				'redirect' => $this->get_return_url( $order ),
+			);
 		}
 
 		return array(
@@ -248,6 +260,15 @@ class CoolPay_WC_Gateway extends WC_Payment_Gateway {
 			$session = CoolPay_WC_Checkout_Session::ensure( $order, CoolPay_WC_Plugin::instance()->logger() );
 		} catch ( CoolPay_WC_Payment_Exception $e ) {
 			printf( '<div class="woocommerce-error coolpay-wc-notice" role="alert">%s</div>', esc_html( $e->getMessage() ) );
+			return;
+		}
+		if ( null === $session ) {
+			printf(
+				'<div class="woocommerce-info coolpay-wc-notice">%1$s <a href="%2$s">%3$s</a></div>',
+				esc_html__( 'This order is already paid.', 'coolpay-for-woocommerce' ),
+				esc_url( $this->get_return_url( $order ) ),
+				esc_html__( 'View the order', 'coolpay-for-woocommerce' )
+			);
 			return;
 		}
 
@@ -321,6 +342,8 @@ class CoolPay_WC_Gateway extends WC_Payment_Gateway {
 			'statusUrl'     => CoolPay_WC_Status_Endpoint::url( $order ),
 			'popupOrigin'   => CoolPay_WC_Settings::js_base(),
 			'pollInterval'  => 5000,
+			'slowInterval'  => 60000,
+			'slowAfter'     => 900000,
 			'redirectDelay' => 10000,
 			'strings'       => array(
 				'opening'   => __( 'The CoolPay payment window is opening. Choose QRIS or a Virtual Account and complete your payment.', 'coolpay-for-woocommerce' ),
@@ -460,18 +483,52 @@ class CoolPay_WC_Gateway extends WC_Payment_Gateway {
 	 * @return string
 	 */
 	public function validate_merchant_ref_prefix_field( $key, $value ) {
-		return CoolPay_WC_Session_Payload::clean_prefix( (string) $value );
+		$value = trim( (string) $value );
+		if ( CoolPay_WC_Session_Payload::prefix_is_valid( $value ) ) {
+			return $value;
+		}
+		WC_Admin_Settings::add_error( __( 'The order reference prefix was not saved. Use 1 to 20 letters, digits, -, _, / or ., and end it with a character that is not a digit, for example WC- or TOKO-A-.', 'coolpay-for-woocommerce' ) );
+		return CoolPay_WC_Settings::prefix();
 	}
 
 	/**
-	 * Validates the merchant code.
+	 * The merchant code, read-only: learned from verified callbacks, never typed (a typo must not drop payments).
+	 *
+	 * @param string $key  Field key.
+	 * @param array  $data Field data.
+	 * @return string
+	 */
+	public function generate_coolpay_merchant_code_html( $key, $data ) {
+		$codes = CoolPay_WC_Settings::merchant_codes();
+		$parts = array();
+		foreach ( array( 'sandbox', 'live' ) as $mode ) {
+			if ( ! empty( $codes[ $mode ] ) && is_string( $codes[ $mode ] ) ) {
+				/* translators: 1: merchant code, 2: mode (test or live). */
+				$parts[] = sprintf( __( '%1$s (%2$s mode)', 'coolpay-for-woocommerce' ), $codes[ $mode ], 'live' === $mode ? __( 'live', 'coolpay-for-woocommerce' ) : __( 'test', 'coolpay-for-woocommerce' ) );
+			}
+		}
+		ob_start();
+		?>
+		<tr valign="top">
+			<th scope="row" class="titledesc"><?php echo wp_kses_post( $data['title'] ); ?></th>
+			<td class="forminp">
+				<strong class="coolpay-wc-merchant-code"><?php echo esc_html( array() === $parts ? __( 'Not known yet', 'coolpay-for-woocommerce' ) : implode( ', ', $parts ) ); ?></strong>
+				<p class="description"><?php esc_html_e( 'Taken from the payment statuses CoolPay sends to this store, after their signature is checked. There is nothing to fill in here.', 'coolpay-for-woocommerce' ); ?></p>
+			</td>
+		</tr>
+		<?php
+		return (string) ob_get_clean();
+	}
+
+	/**
+	 * Nothing to save for the read-only merchant code.
 	 *
 	 * @param string $key   Field key.
 	 * @param mixed  $value Posted value.
 	 * @return string
 	 */
-	public function validate_merchant_code_field( $key, $value ) {
-		return strtoupper( substr( (string) preg_replace( '/[^A-Za-z0-9\-]/', '', (string) $value ), 0, 40 ) );
+	public function validate_coolpay_merchant_code_field( $key, $value ) {
+		return '';
 	}
 
 	/**

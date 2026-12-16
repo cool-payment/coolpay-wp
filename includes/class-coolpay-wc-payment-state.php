@@ -13,13 +13,15 @@ defined( 'ABSPATH' ) || exit;
  *
  * Rules (docs/popup-checkout.md section 7 of the CoolPay API):
  * - an event acts only when its mode (sandbox flag, and for a callback the mode of the verifying secret) is the
- *   active mode of the store and the mode the order's session was created in;
+ *   active mode of the store, and only on an order with a CoolPay session of that mode created by this site;
+ * - a result read from a checkout session counts only when that session is one of the order's sessions;
  * - each (reference, status) is processed once;
+ * - CoolPay takes rupiah only: a PAID payment for an order in another currency puts it on hold, never completes it;
  * - a PAID payment completes the order, also after the order was failed or cancelled (a late payment wins);
  * - a second PAID payment with another reference on a paid order is a duplicate payment, flagged for a manual refund;
  * - FAILED or EXPIRED never change a paid order, and only change an order that is still pending;
- * - an EXPIRED bill cancels the order only when its checkout session has ended (the customer may still choose
- *   another method while the session is open);
+ * - an EXPIRED bill cancels the order only when all its checkout sessions have ended (the customer may still
+ *   choose another method, or pay a bill of an older session, while one is open);
  * - a PAID payment whose amount differs from the order total puts the order on hold for review.
  */
 final class CoolPay_WC_Payment_State {
@@ -50,13 +52,12 @@ final class CoolPay_WC_Payment_State {
 	 * Decides the effect of one event on an order.
 	 *
 	 * @param array $order  `status` (WooCommerce status without `wc-`), `paid` (bool), `paid_reference` (string|null),
-	 *                      `amount` (int rupiah), `mode` (`sandbox`|`live`|null: the mode the session was created in),
-	 *                      `processed` (list of event keys), `session_ended` (bool|null, only for EXPIRED).
-	 * @param array $event  `status` (PAID|FAILED|EXPIRED), `reference`, `amount` (int), `sandbox` (bool),
-	 *                      `merchant_code` (string|null), `mode` (only for a callback: the mode of the callback
-	 *                      secret that verified it).
-	 * @param array $config `mode` (`sandbox`|`live`: the active mode of the store), `merchant_code` (string, empty
-	 *                      when not configured).
+	 *                      `amount` (int rupiah), `currency` (the order's own currency), `sessions` (see
+	 *                      CoolPay_WC_Sessions), `processed` (list of event keys), `session_ended` (bool|null, only for
+	 *                      EXPIRED: whether all sessions have ended).
+	 * @param array $event  `status` (PAID|FAILED|EXPIRED), `reference`, `amount` (int), `sandbox` (bool), `mode` (only for a callback: the mode of the callback
+	 *                      secret that verified it), `session_id` (only for a result read from a checkout session).
+	 * @param array $config `mode` (`sandbox`|`live`: the active mode of the store).
 	 * @return array `action` (one of the constants), `reason` (a stable code), `record` (bool: remember the event key).
 	 */
 	public static function decide( array $order, array $event, array $config ) {
@@ -69,15 +70,16 @@ final class CoolPay_WC_Payment_State {
 		if ( isset( $event['mode'] ) && $event['mode'] !== $config_mode ) {
 			return self::result( self::IGNORE, 'mode_mismatch', false );
 		}
-		$order_mode = isset( $order['mode'] ) ? (string) $order['mode'] : '';
-		if ( '' !== $order_mode && ( 'sandbox' === $order_mode ) !== $event_sandbox ) {
+		// Only an order with a CoolPay session of this mode, created by this site, can be changed by CoolPay.
+		$sessions = CoolPay_WC_Sessions::normalize( $order['sessions'] ?? array() );
+		if ( array() === $sessions ) {
+			return self::result( self::IGNORE, 'no_session', false );
+		}
+		if ( ! CoolPay_WC_Sessions::has( $sessions, $config_mode ) ) {
 			return self::result( self::IGNORE, 'mode_mismatch', false );
 		}
-
-		$merchant_code = trim( (string) ( $config['merchant_code'] ?? '' ) );
-		if ( '' !== $merchant_code && isset( $event['merchant_code'] ) && null !== $event['merchant_code']
-			&& 0 !== strcasecmp( $merchant_code, (string) $event['merchant_code'] ) ) {
-			return self::result( self::IGNORE, 'merchant_mismatch', false );
+		if ( isset( $event['session_id'] ) && ! in_array( (string) $event['session_id'], CoolPay_WC_Sessions::ids( $sessions ), true ) ) {
+			return self::result( self::IGNORE, 'stale_session', false );
 		}
 
 		if ( in_array( self::event_key( $event ), (array) ( $order['processed'] ?? array() ), true ) ) {
@@ -88,6 +90,9 @@ final class CoolPay_WC_Payment_State {
 		$paid   = ! empty( $order['paid'] );
 
 		if ( self::STATUS_PAID === $status ) {
+			if ( 'IDR' !== strtoupper( (string) ( $order['currency'] ?? '' ) ) ) {
+				return self::result( self::HOLD, 'currency_mismatch', true );
+			}
 			if ( $paid ) {
 				$paid_reference = (string) ( $order['paid_reference'] ?? '' );
 				if ( '' !== $paid_reference && $paid_reference === (string) $event['reference'] ) {
@@ -95,7 +100,8 @@ final class CoolPay_WC_Payment_State {
 				}
 				return self::result( self::DUPLICATE, 'duplicate_payment', true );
 			}
-			if ( ! isset( $event['amount'] ) || (int) $event['amount'] !== (int) $order['amount'] ) {
+			if ( ! isset( $event['amount'] ) || (int) $event['amount'] !== (int) $order['amount']
+				|| ! CoolPay_WC_Sessions::has( $sessions, $config_mode, (int) $event['amount'] ) ) {
 				return self::result( self::HOLD, 'amount_mismatch', true );
 			}
 			return self::result( self::COMPLETE, 'paid', true );
@@ -111,7 +117,7 @@ final class CoolPay_WC_Payment_State {
 			if ( self::STATUS_FAILED === $status ) {
 				return self::result( self::FAIL, 'failed', true );
 			}
-			if ( false === ( $order['session_ended'] ?? null ) ) {
+			if ( true !== ( $order['session_ended'] ?? null ) ) {
 				return self::result( self::NOTE, 'session_open', true );
 			}
 			return self::result( self::CANCEL, 'expired', true );

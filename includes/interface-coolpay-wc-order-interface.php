@@ -20,19 +20,28 @@ interface CoolPay_WC_Order_Interface {
 	public function get_id();
 
 	/**
-	 * The state for CoolPay_WC_Payment_State::decide(): status, paid, paid_reference, amount, mode, processed,
-	 * session_expires_at (Unix time or null).
+	 * The state for CoolPay_WC_Payment_State::decide(): status, paid, paid_reference, amount, currency (the order's
+	 * own currency), sessions (every CoolPay checkout session of the order, see CoolPay_WC_Sessions), processed.
 	 *
 	 * @return array
 	 */
 	public function get_state();
 
 	/**
-	 * The CoolPay checkout session ID stored with the order, or an empty string.
+	 * Saves the statuses read from CoolPay for some of the order's sessions.
 	 *
-	 * @return string
+	 * @param array $statuses Session ID => `open`|`completed`|`expired`.
 	 */
-	public function get_session_id();
+	public function update_session_statuses( array $statuses );
+
+	/**
+	 * Adds a staff-only note for a verified live payment that was ignored because the store is in test mode,
+	 * once per payment reference.
+	 *
+	 * @param array $event Callback body.
+	 * @return bool Whether a note was added.
+	 */
+	public function note_ignored_live_payment( array $event );
 
 	/**
 	 * Applies a decision of CoolPay_WC_Payment_State::decide() for an event, and records the event key when the

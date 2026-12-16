@@ -44,10 +44,11 @@ interface CoolPay_WC_Order_Store_Interface {
 	public function load( $order_id );
 
 	/**
-	 * Reads a checkout session with GET /v1/checkout/sessions/{id}, or null when it cannot be read.
+	 * Remembers the merchant code carried by a verified callback of a mode (shown read-only in the settings).
 	 *
-	 * @param string $session_id Session ID.
-	 * @return array|null
+	 * @param string $mode `sandbox` or `live`.
+	 * @param string $code Merchant code (upper case).
+	 * @return string The code known before ('' when none).
 	 */
-	public function fetch_session( $session_id );
+	public function remember_merchant_code( $mode, $code );
 }

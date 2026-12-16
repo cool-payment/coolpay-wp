@@ -12,6 +12,9 @@ defined( 'ABSPATH' ) || exit;
  */
 final class CoolPay_WC_Plugin {
 
+	/** Most sessions read from CoolPay in one customer request. */
+	const WEB_READS = 3;
+
 	/**
 	 * The instance.
 	 *
@@ -32,6 +35,13 @@ final class CoolPay_WC_Plugin {
 	 * @var CoolPay_WC_Order_Store|null
 	 */
 	private $store = null;
+
+	/**
+	 * Path of the CoolPay library when it was loaded from outside this plugin, else null.
+	 *
+	 * @var string|null
+	 */
+	private $foreign_library = null;
 
 	/**
 	 * The instance.
@@ -62,6 +72,12 @@ final class CoolPay_WC_Plugin {
 		if ( ! class_exists( \CoolPay\Client::class ) ) {
 			add_action( 'admin_notices', array( $this, 'notice_missing_library' ) );
 			return;
+		}
+		$this->check_library_source();
+
+		if ( self::is_callback_request() ) {
+			// CoolPay drops a callback delivery after 10 seconds: order e-mails are queued, not sent in the callback.
+			add_filter( 'woocommerce_defer_transactional_emails', '__return_true' );
 		}
 
 		add_filter( 'woocommerce_payment_gateways', array( $this, 'add_gateway' ) );
@@ -129,7 +145,58 @@ final class CoolPay_WC_Plugin {
 			array(
 				'callback_secrets' => CoolPay_WC_Settings::callback_secrets(),
 				'mode'             => CoolPay_WC_Settings::mode(),
-				'merchant_code'    => CoolPay_WC_Settings::merchant_code(),
+			),
+			new CoolPay_WC_Log_Throttle()
+		);
+	}
+
+	/**
+	 * Whether this request is a CoolPay callback (`?wc-api=coolpay` or `/wc-api/coolpay/`). Checked early, before
+	 * WooCommerce sets up its e-mails.
+	 *
+	 * @return bool
+	 */
+	public static function is_callback_request() {
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- the callback is verified by its signature.
+		if ( isset( $_GET['wc-api'] ) && 'coolpay' === strtolower( sanitize_text_field( wp_unslash( $_GET['wc-api'] ) ) ) ) {
+			return true;
+		}
+		// phpcs:enable WordPress.Security.NonceVerification.Recommended
+		$path = isset( $_SERVER['REQUEST_URI'] ) ? (string) wp_parse_url( sanitize_text_field( wp_unslash( $_SERVER['REQUEST_URI'] ) ), PHP_URL_PATH ) : '';
+		return 1 === preg_match( '#/wc-api/coolpay/?$#i', $path );
+	}
+
+	/**
+	 * Warns when the CoolPay PHP library was loaded from another plugin (another copy, maybe another version):
+	 * this plugin then runs on that copy. An admin notice and an error log line name the other path.
+	 */
+	private function check_library_source() {
+		$file = ( new ReflectionClass( \CoolPay\Client::class ) )->getFileName();
+		$own  = wp_normalize_path( COOLPAY_WC_DIR );
+		$file = false === $file ? '' : wp_normalize_path( $file );
+		if ( '' === $file || 0 === strpos( $file, $own ) ) {
+			return;
+		}
+		$this->foreign_library = $file;
+		$this->logger()->log( 'error', 'The CoolPay PHP library was loaded from ' . $file . ', not from this plugin. CoolPay for WooCommerce runs on that copy; deactivate the other plugin that bundles it, or keep both up to date.' );
+		add_action( 'admin_notices', array( $this, 'notice_foreign_library' ) );
+	}
+
+	/**
+	 * Notice: the CoolPay PHP library comes from another plugin.
+	 */
+	public function notice_foreign_library() {
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			return;
+		}
+		printf(
+			'<div class="notice notice-warning"><p>%s</p></div>',
+			esc_html(
+				sprintf(
+					/* translators: %s: file path of the other copy of the library. */
+					__( 'CoolPay for WooCommerce is using a CoolPay PHP library loaded by another plugin (%s), not its own copy. Payments may behave differently. Deactivate the other plugin that bundles the CoolPay library, or make sure both are up to date.', 'coolpay-for-woocommerce' ),
+					(string) $this->foreign_library
+				)
 			)
 		);
 	}
@@ -161,30 +228,68 @@ final class CoolPay_WC_Plugin {
 	}
 
 	/**
-	 * Reads the checkout session of an order from CoolPay and applies it.
+	 * Reads the checkout sessions of an order from CoolPay and applies them: every session of the active mode whose
+	 * final status is not known yet (an older session stays payable until its own expiry). Not used by callbacks.
 	 *
 	 * @param int    $order_id Order ID.
-	 * @param string $source   `status_check` or `poll`.
-	 * @return array|null|false The decision, null when the session is still open, false when it could not be read.
+	 * @param string $source   `status_check` (a customer's request: one short try per session) or `poll`.
+	 * @return array|null|false The decision, null when nothing changed, false when no session could be read.
 	 */
 	public function sync_order( $order_id, $source ) {
 		$order = wc_get_order( $order_id );
-		if ( ! $order instanceof WC_Order ) {
+		if ( ! $order instanceof WC_Order || ! CoolPay_WC_Settings::is_configured() ) {
 			return false;
 		}
-		$session_id = (string) $order->get_meta( CoolPay_WC_Order_Adapter::META_SESSION_ID );
-		if ( '' === $session_id || ! CoolPay_WC_Settings::is_configured() ) {
+		$mode     = CoolPay_WC_Settings::mode();
+		$sessions = CoolPay_WC_Order_Adapter::sessions( $order );
+		if ( array() === $sessions ) {
 			return false;
 		}
-		$session = $this->store()->fetch_session( $session_id );
-		if ( null === $session ) {
-			return false;
+		$profile = 'poll' === $source ? CoolPay_WC_Api::PROFILE_POLL : CoolPay_WC_Api::PROFILE_WEB_READ;
+		$to_read = CoolPay_WC_Sessions::to_read( $sessions, $mode );
+		if ( 'poll' !== $source ) {
+			// A customer's request reads at most the newest few sessions; the polling action reads them all.
+			$to_read = array_slice( $to_read, -self::WEB_READS );
 		}
-		return $this->processor()->sync_session( (int) $order_id, $session, $source );
+		// Read before the order lock is taken: the lock is never held across a CoolPay request.
+		$reads = array();
+		foreach ( $to_read as $session ) {
+			$read = $this->store()->fetch_session( $session['id'], $profile );
+			if ( is_array( $read ) ) {
+				$reads[] = $read;
+			}
+		}
+		$decision = array() === $to_read || array() !== $reads
+			? $this->processor()->sync_sessions( (int) $order_id, $reads, $source )
+			: false;
+		self::mark_checked( (int) $order_id, $mode );
+		return $decision;
 	}
 
 	/**
-	 * Keeps WooCommerce from cancelling an unpaid CoolPay order (hold stock setting) while its bill can still be paid.
+	 * Records when an order was last checked, for the polling order, and takes it out of polling once nothing can
+	 * change any more: it is paid, or the final status of every session is known.
+	 *
+	 * @param int    $order_id Order ID.
+	 * @param string $mode     Active mode.
+	 */
+	private static function mark_checked( $order_id, $mode ) {
+		$order = CoolPay_WC_Order_Store::fresh_order( $order_id );
+		if ( ! $order instanceof WC_Order ) {
+			return;
+		}
+		if ( $order->is_paid() || ! CoolPay_WC_Sessions::any_unsettled( CoolPay_WC_Order_Adapter::sessions( $order ), $mode, time() ) ) {
+			$order->delete_meta_data( CoolPay_WC_Order_Adapter::META_LAST_CHECKED );
+		} else {
+			$order->update_meta_data( CoolPay_WC_Order_Adapter::META_LAST_CHECKED, time() );
+		}
+		// Only this meta: the order itself may have been changed by another request meanwhile.
+		$order->save_meta_data();
+	}
+
+	/**
+	 * Keeps WooCommerce from cancelling an unpaid CoolPay order (hold stock setting) while a bill of any of its
+	 * sessions can still be paid.
 	 *
 	 * @param bool     $cancel Whether WooCommerce cancels the order.
 	 * @param WC_Order $order  Order.
@@ -192,8 +297,7 @@ final class CoolPay_WC_Plugin {
 	 */
 	public function keep_payable_orders( $cancel, $order ) {
 		if ( $cancel && $order instanceof WC_Order && 'coolpay' === $order->get_payment_method() ) {
-			$expires_at = (int) $order->get_meta( CoolPay_WC_Order_Adapter::META_SESSION_EXPIRES_AT );
-			if ( $expires_at > time() ) {
+			if ( CoolPay_WC_Sessions::latest_expiry( CoolPay_WC_Order_Adapter::sessions( $order ) ) > time() ) {
 				return false;
 			}
 		}

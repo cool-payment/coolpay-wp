@@ -24,29 +24,66 @@ final class CoolPay_WC_Api {
 	/** Seconds the payment method list is cached. */
 	const METHODS_TTL = 3600;
 
+	/** Session create and admin calls: a create is safe to retry (Idempotency-Key). */
+	const PROFILE_DEFAULT = 'default';
+
+	/**
+	 * Reads inside a customer's or CoolPay's web request (status check, pay page, a session read before a new
+	 * session is created): one try, short timeout. The status reads of a key are limited, so a slow answer is not
+	 * retried here; the next check or the polling action reads again.
+	 */
+	const PROFILE_WEB_READ = 'web_read';
+
+	/** Reads of the background polling action. */
+	const PROFILE_POLL = 'poll';
+
+	/**
+	 * Client options of each profile.
+	 *
+	 * @return array Profile => timeout, connect_timeout, max_retries.
+	 */
+	public static function profiles() {
+		return array(
+			self::PROFILE_DEFAULT  => array(
+				'timeout'         => 20,
+				'connect_timeout' => 10,
+				'max_retries'     => 2,
+			),
+			self::PROFILE_WEB_READ => array(
+				'timeout'         => 3,
+				'connect_timeout' => 2,
+				'max_retries'     => 0,
+			),
+			self::PROFILE_POLL     => array(
+				'timeout'         => 10,
+				'connect_timeout' => 5,
+				'max_retries'     => 0,
+			),
+		);
+	}
+
 	/**
 	 * A CoolPay client for the key of the active mode (or the given key).
 	 *
 	 * @param string|null $secret_key Key; the key of the active mode when null.
+	 * @param string      $profile    PROFILE_DEFAULT, PROFILE_WEB_READ or PROFILE_POLL.
 	 * @return Client
 	 * @throws InvalidArgumentException When the key is missing or malformed.
 	 * @throws CoolPay_WC_Config_Exception When COOLPAY_API_BASE or COOLPAY_JS_BASE is not allowed.
 	 */
-	public static function client( $secret_key = null ) {
+	public static function client( $secret_key = null, $profile = self::PROFILE_DEFAULT ) {
 		$error = CoolPay_WC_Settings::base_url_error();
 		if ( '' !== $error ) {
 			throw new CoolPay_WC_Config_Exception( esc_html( $error ) );
 		}
-		$key = null === $secret_key ? CoolPay_WC_Settings::secret_key() : trim( (string) $secret_key );
+		$profiles = self::profiles();
+		$key      = null === $secret_key ? CoolPay_WC_Settings::secret_key() : trim( (string) $secret_key );
 		return new Client(
 			$key,
-			array(
-				'base_url'        => CoolPay_WC_Settings::api_base(),
-				'timeout'         => 20,
-				'connect_timeout' => 10,
-				'max_retries'     => 2,
-				'transport'       => new CoolPay_WC_WP_Transport(),
-				'app_info'        => self::app_info(),
+			$profiles[ isset( $profiles[ $profile ] ) ? $profile : self::PROFILE_DEFAULT ] + array(
+				'base_url'  => CoolPay_WC_Settings::api_base(),
+				'transport' => new CoolPay_WC_WP_Transport(),
+				'app_info'  => self::app_info(),
 			)
 		);
 	}

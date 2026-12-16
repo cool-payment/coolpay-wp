@@ -17,6 +17,8 @@
 	var leaving = false;
 	var waitingForClose = false;
 	var poller = null;
+	var busy = false;
+	var started = Date.now();
 
 	function say( text, state ) {
 		if ( message && text ) {
@@ -33,7 +35,8 @@
 		}
 		leaving = true;
 		if ( poller ) {
-			window.clearInterval( poller );
+			window.clearTimeout( poller );
+			poller = null;
 		}
 		window.setTimeout( function () {
 			window.location.assign( config.thankYouUrl );
@@ -77,22 +80,40 @@
 		};
 	}
 
-	function checkStatus() {
-		if ( leaving || ! config.statusUrl || ! window.fetch ) {
+	// Every pollInterval at first; after slowAfter (about 15 minutes) only every slowInterval, so a tab left open
+	// does not keep reading the payment status.
+	function scheduleCheck() {
+		if ( leaving ) {
 			return;
 		}
+		var slow = Date.now() - started > ( config.slowAfter || 900000 );
+		poller = window.setTimeout( checkStatus, slow ? config.slowInterval || 60000 : config.pollInterval || 5000 );
+	}
+
+	function checkStatus() {
+		poller = null;
+		if ( leaving || busy || ! config.statusUrl || ! window.fetch ) {
+			return;
+		}
+		busy = true;
 		window
 			.fetch( config.statusUrl, { credentials: 'same-origin', headers: { Accept: 'application/json' } } )
 			.then( function ( response ) {
 				return response.ok ? response.json() : null;
 			} )
 			.then( function ( body ) {
+				busy = false;
 				if ( body && 'paid' === body.status ) {
 					say( strings.paid, 'paid' );
 					goToOrderWhenPopupCloses();
+					return;
 				}
+				scheduleCheck();
 			} )
-			.catch( function () {} );
+			.catch( function () {
+				busy = false;
+				scheduleCheck();
+			} );
 	}
 
 	function open() {
@@ -144,5 +165,5 @@
 		window.addEventListener( 'load', open );
 	}
 	// Paid elsewhere (another tab, a bank app): move on as soon as the server knows.
-	poller = window.setInterval( checkStatus, config.pollInterval || 5000 );
+	scheduleCheck();
 } )();

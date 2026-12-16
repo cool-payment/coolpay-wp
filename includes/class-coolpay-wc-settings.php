@@ -18,6 +18,12 @@ final class CoolPay_WC_Settings {
 
 	const DEFAULT_JS_BASE = 'https://coolpay.id';
 
+	/** Default merchant_ref prefix. */
+	const DEFAULT_PREFIX = 'WC-';
+
+	/** Option with the merchant codes learned from verified callbacks. */
+	const MERCHANT_CODES_OPTION = 'coolpay_wc_merchant_codes';
+
 	/** Any secret key, test or live (a key typed for "Test connection"). */
 	const SECRET_KEY_PATTERN = '/^cp_(test|live)_sk_[A-Za-z0-9_-]{16,256}$/';
 
@@ -103,8 +109,8 @@ final class CoolPay_WC_Settings {
 	}
 
 	/**
-	 * Every saved callback secret that is valid for its mode, by mode. Callbacks of both modes arrive at the same
-	 * URL, so each one is checked against all of them.
+	 * Every saved callback secret, by mode (empty ones left out). Callbacks of both modes arrive at the same URL, so
+	 * each one is checked against all of them; the callback handler skips and logs a secret that cannot verify.
 	 *
 	 * @return array `sandbox` and/or `live` => secret.
 	 */
@@ -112,7 +118,7 @@ final class CoolPay_WC_Settings {
 		$secrets = array();
 		foreach ( self::MODES as $mode ) {
 			$secret = self::callback_secret( $mode );
-			if ( self::secret_mode( $secret ) === $mode ) {
+			if ( '' !== $secret ) {
 				$secrets[ $mode ] = $secret;
 			}
 		}
@@ -165,7 +171,8 @@ final class CoolPay_WC_Settings {
 	 * @return string
 	 */
 	public static function prefix() {
-		return CoolPay_WC_Session_Payload::clean_prefix( (string) self::get( 'merchant_ref_prefix', 'WC-' ) );
+		$prefix = (string) self::get( 'merchant_ref_prefix', self::DEFAULT_PREFIX );
+		return CoolPay_WC_Session_Payload::prefix_is_valid( $prefix ) ? $prefix : self::DEFAULT_PREFIX;
 	}
 
 	/**
@@ -189,12 +196,14 @@ final class CoolPay_WC_Settings {
 	}
 
 	/**
-	 * The optional merchant code (MRC-...) checked against callbacks.
+	 * The merchant codes learned from verified callbacks: `sandbox` and/or `live` => code, plus `changed` (the last
+	 * change: `mode`, `from`, `to`, `at`) when a verified callback carried another code than before.
 	 *
-	 * @return string
+	 * @return array
 	 */
-	public static function merchant_code() {
-		return strtoupper( trim( (string) self::get( 'merchant_code' ) ) );
+	public static function merchant_codes() {
+		$codes = get_option( self::MERCHANT_CODES_OPTION, array() );
+		return is_array( $codes ) ? $codes : array();
 	}
 
 	/**

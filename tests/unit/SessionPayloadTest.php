@@ -22,6 +22,7 @@ final class SessionPayloadTest extends TestCase {
 		return array_replace(
 			array(
 				'id'             => 21,
+				'currency'       => 'IDR',
 				'total'          => '60000',
 				'shipping_total' => '10000',
 				'shipping_tax'   => '0',
@@ -287,6 +288,36 @@ final class SessionPayloadTest extends TestCase {
 
 		// The third session of the same order and amount gets attempt 3.
 		$this->assertSame( 3, CoolPay_WC_Session_Payload::next_attempt( $this->stored( $built, $now - 1 ), 2 ) );
+	}
+
+	public function test_an_attempt_started_but_never_saved_is_sent_again(): void {
+		$now   = 1800000000;
+		$built = CoolPay_WC_Session_Payload::build( $this->order(), $this->config() );
+		// The stored session is attempt 2; attempt 3 was saved before its create call, which never finished.
+		$stored = $this->stored( $built, $now - 1, array( 'attempt' => 2 ) );
+		$this->assertSame( 3, CoolPay_WC_Session_Payload::next_attempt( $stored, 3 ), 'same key: CoolPay replays it or refuses it' );
+		// Once the stored session is attempt 3, the next one is 4.
+		$this->assertSame( 4, CoolPay_WC_Session_Payload::next_attempt( $this->stored( $built, $now - 1, array( 'attempt' => 3 ) ), 3 ) );
+	}
+
+	public function test_non_rupiah_order_never_gets_a_session_request(): void {
+		foreach ( array( 'USD', '', null ) as $currency ) {
+			try {
+				CoolPay_WC_Session_Payload::build( $this->order( array( 'currency' => $currency ) ), $this->config() );
+				$this->fail( 'built a request for ' . var_export( $currency, true ) );
+			} catch ( InvalidArgumentException $e ) {
+				$this->assertStringContainsString( 'rupiah', $e->getMessage() );
+			}
+		}
+	}
+
+	public function test_prefix_must_end_with_a_non_digit(): void {
+		foreach ( array( 'WC-', 'TOKO-A-', 'shop.', 'A', 'WC_', 'STAGING/' ) as $prefix ) {
+			$this->assertTrue( CoolPay_WC_Session_Payload::prefix_is_valid( $prefix ), $prefix );
+		}
+		foreach ( array( '', 'WC-1', 'TOKO2', '1', 'WC -', 'WC#', str_repeat( 'A', 21 ) ) as $prefix ) {
+			$this->assertFalse( CoolPay_WC_Session_Payload::prefix_is_valid( $prefix ), $prefix );
+		}
 	}
 
 	public function test_first_session_uses_the_saved_counter(): void {

@@ -43,8 +43,6 @@ final class FakeStore implements CoolPay_WC_Order_Store_Interface {
 	 *
 	 * @var array|null
 	 */
-	public $session = null;
-
 	/**
 	 * Error thrown by find_order_id(), to stand for a database fault.
 	 *
@@ -117,6 +115,14 @@ final class FakeStore implements CoolPay_WC_Order_Store_Interface {
 	 * @param int $order_id Order ID.
 	 * @return FakeOrder|null
 	 */
+	public $merchant_codes = array();
+
+	public function remember_merchant_code( $mode, $code ) {
+		$known                         = $this->merchant_codes[ $mode ] ?? '';
+		$this->merchant_codes[ $mode ] = $code;
+		return $known;
+	}
+
 	public function load( $order_id ) {
 		$this->calls[] = 'load:' . $order_id;
 		return $this->orders[ $order_id ] ?? null;
@@ -127,9 +133,4 @@ final class FakeStore implements CoolPay_WC_Order_Store_Interface {
 	 *
 	 * @param string $session_id Session ID.
 	 * @return array|null
-	 */
-	public function fetch_session( $session_id ) {
-		$this->calls[] = 'fetch:' . $session_id;
-		return $this->session;
-	}
-}
+	 */}

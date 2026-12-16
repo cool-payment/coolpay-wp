@@ -38,8 +38,8 @@ final class CoolPay_WC_Session_Payload {
 	/**
 	 * Builds the session request.
 	 *
-	 * @param array $order  Snapshot: `id` (int), `total`, `shipping_total`, `shipping_tax` (numbers or numeric
-	 *                      strings), `lines` (list of `name`, `qty`, `subtotal`, `subtotal_tax`, optional `image_url`),
+	 * @param array $order  Snapshot: `id` (int), `currency` (must be IDR), `total`, `shipping_total`,
+	 *                      `shipping_tax` (numbers or numeric strings), `lines` (list of `name`, `qty`, `subtotal`, `subtotal_tax`, optional `image_url`),
 	 *                      `billing` (`first_name`, `last_name`, `email`, `phone`).
 	 * @param array $config `prefix` (merchant_ref prefix), `methods` (list of method codes, empty for all),
 	 *                      `lifetime` (seconds), `fallback_name` (summary line name), `attempt` (int, from 1).
@@ -48,6 +48,9 @@ final class CoolPay_WC_Session_Payload {
 	 * @throws InvalidArgumentException When the total is outside the CoolPay limits.
 	 */
 	public static function build( array $order, array $config ) {
+		if ( 'IDR' !== strtoupper( (string) ( $order['currency'] ?? '' ) ) ) {
+			throw new InvalidArgumentException( 'CoolPay only takes rupiah: the order is not in IDR.' );
+		}
 		$amount = Money::toRupiah( self::number( $order['total'] ?? 0 ) );
 		if ( $amount < self::MIN_AMOUNT || $amount > self::MAX_AMOUNT ) {
 			throw new InvalidArgumentException( 'The order total is outside the CoolPay limits.' );
@@ -143,16 +146,23 @@ final class CoolPay_WC_Session_Payload {
 	}
 
 	/**
-	 * The attempt number of the next session to create: the saved counter (from 1) while the order has no session,
-	 * one more than the saved counter when its stored session cannot be reused.
+	 * The attempt number of the next session to create. The counter is saved before each create call, so it can be
+	 * ahead of the stored session: that attempt was started but its session never saved (the request died, or the
+	 * key was refused), and it is sent again (CoolPay replays the session for the same key and body; a refused key
+	 * moves on to the next number). Otherwise one more than the counter when the stored session cannot be reused,
+	 * and the counter (from 1) while the order has no session.
 	 *
-	 * @param array|null $stored  The stored session, or null.
+	 * @param array|null $stored  The stored session (with `attempt` when known), or null.
 	 * @param int        $counter The saved attempt counter (0 when none).
 	 * @return int
 	 */
 	public static function next_attempt( $stored, $counter ) {
 		$counter = max( 1, (int) $counter );
-		return null === $stored ? $counter : $counter + 1;
+		if ( null === $stored ) {
+			return $counter;
+		}
+		$stored_attempt = isset( $stored['attempt'] ) ? (int) $stored['attempt'] : $counter;
+		return $counter > $stored_attempt ? $counter : $counter + 1;
 	}
 
 	/**
@@ -165,6 +175,17 @@ final class CoolPay_WC_Session_Payload {
 	public static function merchant_ref( $prefix, $order_id ) {
 		$prefix = self::clean_prefix( $prefix );
 		return substr( $prefix, 0, 64 - strlen( (string) $order_id ) ) . $order_id;
+	}
+
+	/**
+	 * Whether a prefix can be used: 1 to 20 letters, digits, `-`, `_`, `/`, or `.`, ending with a character that is
+	 * not a digit (so `WC-1` + `23` can never equal `WC-` + `123`).
+	 *
+	 * @param string $prefix Prefix.
+	 * @return bool
+	 */
+	public static function prefix_is_valid( $prefix ) {
+		return 1 === preg_match( '/^[A-Za-z0-9_\-\/.]{0,19}[A-Za-z_\-\/.]$/', (string) $prefix );
 	}
 
 	/**

@@ -8,9 +8,10 @@
 defined( 'ABSPATH' ) || exit;
 
 /**
- * Every 10 minutes (Action Scheduler), reads the checkout session of recent unpaid CoolPay orders and applies it:
- * a completed session completes the order (also a failed or cancelled one: a late payment wins), an expired
- * session cancels a pending order.
+ * Every 10 minutes (Action Scheduler), reads the checkout sessions of unpaid CoolPay orders and applies them: a
+ * completed session completes the order (also a failed or cancelled one: a late payment wins), and a pending order
+ * is cancelled when all its sessions have expired. Only orders whose sessions are not settled yet are read (they
+ * carry the "last checked" time), least recently checked first, so every such order gets its turn.
  */
 final class CoolPay_WC_Poller {
 
@@ -22,7 +23,7 @@ final class CoolPay_WC_Poller {
 	const INTERVAL = 600;
 
 	/** Orders older than this (seconds) are not checked any more. */
-	const MAX_AGE = 172800;
+	const MAX_AGE = 2592000;
 
 	/** Most orders checked per run. */
 	const BATCH = 50;
@@ -57,17 +58,22 @@ final class CoolPay_WC_Poller {
 				'payment_method' => 'coolpay',
 				'status'         => array( 'wc-pending', 'wc-failed', 'wc-cancelled' ),
 				'date_created'   => '>' . ( time() - self::MAX_AGE ),
+				// Only orders with an unsettled session have this meta; it is removed once nothing can change.
+				'meta_key'       => CoolPay_WC_Order_Adapter::META_LAST_CHECKED, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- small set: unsettled CoolPay orders only.
+				'orderby'        => 'meta_value_num',
+				'order'          => 'ASC',
 				'limit'          => self::BATCH,
-				'orderby'        => 'date',
-				'order'          => 'DESC',
 				'return'         => 'ids',
 			)
 		);
 		foreach ( $ids as $order_id ) {
 			$order = wc_get_order( $order_id );
-			if ( ! $order instanceof WC_Order || '' === (string) $order->get_meta( CoolPay_WC_Order_Adapter::META_SESSION_ID )
-				|| '' !== (string) $order->get_meta( CoolPay_WC_Order_Adapter::META_PAID_REFERENCE ) ) {
+			if ( ! $order instanceof WC_Order || '' !== (string) $order->get_meta( CoolPay_WC_Order_Adapter::META_PAID_REFERENCE ) ) {
 				$results[ $order_id ] = 'skipped';
+				if ( $order instanceof WC_Order ) {
+					$order->delete_meta_data( CoolPay_WC_Order_Adapter::META_LAST_CHECKED );
+					$order->save_meta_data();
+				}
 				continue;
 			}
 			$decision             = $plugin->sync_order( (int) $order_id, 'poll' );
