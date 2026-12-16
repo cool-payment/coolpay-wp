@@ -34,6 +34,12 @@ test('an order with a 10-minute payment session is left unpaid', async ({ page }
     expect(created[0]).toContain(`(attempt 1, Idempotency-Key WC-${id}-60000-1)`);
     expect(created[1]).toContain(`(attempt 2, Idempotency-Key WC-${id}-60000-2)`);
     expect(created[1]).toContain(o.meta._coolpay_session_id);
+    // Both sessions are kept: the bills of the first stay payable until its own expiry.
+    const sessions = o.meta._coolpay_sessions as Array<{ id: string; attempt: number; mode: string; amount: number }>;
+    expect(sessions.map((x) => x.attempt)).toEqual([1, 2]);
+    expect(sessions[1].id).toBe(o.meta._coolpay_session_id);
+    expect(sessions.every((x) => x.mode === 'sandbox' && x.amount === 60000)).toBe(true);
+    expect(Number(o.meta._coolpay_last_checked)).toBeGreaterThan(0);
     saveState({ expiryOrder: id, expiryAt: Number(o.meta._coolpay_session_expires_at) });
   } finally {
     setGatewayOption('session_lifetime', '86400');

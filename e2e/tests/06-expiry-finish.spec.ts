@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 import { shot } from '../lib/env';
 import { adminContext } from '../lib/shop';
 import { loadState } from '../lib/state';
-import { order, wp } from '../lib/wp';
+import { order, setGatewayOption, wp } from '../lib/wp';
 
 /**
  * Ends the expiry scenario of 00-expiry-start: no bill was paid and the session ran out. CoolPay sends no callback for
@@ -21,15 +21,23 @@ test('the pending order is cancelled by the fallback check after its session exp
   }
   expect(order(id).status).toBe('pending');
 
-  // Run the scheduled check now instead of waiting for its next turn.
+  // Run the scheduled check now instead of waiting for its next turn. CoolPay is hidden at checkout meanwhile
+  // ("Aktifkan CoolPay" off): orders already waiting for payment must still be checked.
   const action = wp('action-scheduler', 'action', 'list', '--hook=coolpay_wc_poll_pending', '--status=pending', '--field=id', '--per_page=1');
   expect(action).toMatch(/^\d+$/);
-  wp('action-scheduler', 'action', 'run', action);
+  setGatewayOption('enabled', 'no');
+  try {
+    wp('action-scheduler', 'action', 'run', action);
+  } finally {
+    setGatewayOption('enabled', 'yes');
+  }
 
   const o = order(id);
   expect(o.status).toBe('cancelled');
   expect(o.notes.join('\n')).toContain('Batas waktu pembayaran CoolPay sudah habis');
   expect(o.notes.join('\n')).toContain('dikonfirmasi lewat pengecekan status ke CoolPay');
+  // Every session of the order is settled now: it leaves the polling set.
+  expect(o.meta._coolpay_last_checked).toBeUndefined();
   // The check is scheduled again.
   expect(wp('action-scheduler', 'action', 'list', '--hook=coolpay_wc_poll_pending', '--status=pending', '--format=count')).toBe('1');
 

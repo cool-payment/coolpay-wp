@@ -32,12 +32,17 @@ test('settings page: mode, both key pairs masked, callback URL shown, "Tes konek
     }
 
     await expect(page.locator('#woocommerce_coolpay_callback_url')).toHaveValue('http://localhost:8081/?wc-api=coolpay');
+    // The merchant code is not typed: it is learned from the verified callbacks of the earlier tests.
+    await expect(page.locator('.coolpay-wc-merchant-code')).toHaveText(`${m.COOLPAY_MERCHANT_CODE} (mode uji)`);
+    // The live callback secret is missing: callbacks of that mode would be refused and hold the queue.
+    await expect(page.locator('.notice-warning').filter({ hasText: 'Callback secret mode live belum disimpan' })).toBeVisible();
 
     await page.locator('#coolpay-wc-test-connection').click();
     const result = page.locator('#coolpay-wc-test-result');
     await expect(result).toContainText('Terhubung ke CoolPay dalam mode uji');
     await expect(result).toContainText('metode pembayaran aktif');
     await expect(result).toContainText('QRIS');
+    await expect(result).toContainText('Callback secret mode live belum disimpan');
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.screenshot({ path: shot('11-admin-settings-test-connection.png'), fullPage: true });
 
@@ -50,6 +55,13 @@ test('settings page: mode, both key pairs masked, callback URL shown, "Tes konek
     await page.locator('#coolpay-wc-test-connection').click();
     await expect(result).toContainText('Secret key ini untuk mode yang lain');
     await secretInput.fill('');
+
+    // A reference prefix that ends with a digit is refused (WC-1 + 23 would equal WC- + 123).
+    const prefix = page.locator('#woocommerce_coolpay_merchant_ref_prefix');
+    await prefix.fill('WC-1');
+    await page.locator('button[name="save"]').click();
+    await expect(page.locator('#message.error, .notice-error').filter({ hasText: 'Awalan referensi pesanan tidak disimpan' })).toBeVisible();
+    await expect(page.locator('#woocommerce_coolpay_merchant_ref_prefix')).toHaveValue('WC-');
   } finally {
     await context.close();
   }

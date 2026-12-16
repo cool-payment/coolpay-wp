@@ -3,7 +3,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { dashboardContext, resendCallback } from '../lib/coolpay';
 import { merchant } from '../lib/env';
 import { loadState } from '../lib/state';
-import { order, setGatewayOption, setGatewaySecret, wp, wpJson } from '../lib/wp';
+import { coolpayLog, order, setGatewayOption, setGatewaySecret, wp, wpEvalWithEnv, wpJson } from '../lib/wp';
 
 const CALLBACK = '/?wc-api=coolpay';
 
@@ -29,16 +29,22 @@ function sign(raw: string, secret = merchant().COOLPAY_CALLBACK_SECRET): string 
   return 'sha256=' + createHmac('sha256', secret).update(raw).digest('hex');
 }
 
-/** A pending CoolPay order made directly in the store (no CoolPay session needed: the callback is refused first). */
-function pendingFixture(): number {
+/**
+ * A pending CoolPay order made directly in the store, with one stored session record of the given mode (the session
+ * itself is not created at CoolPay: only signed callbacks are sent for this order). CoolPay only changes an order
+ * that has a session of the callback's mode and amount.
+ */
+function pendingFixture(mode: 'sandbox' | 'live' = 'sandbox'): number {
   return wpJson<{ id: number }>(`
     $o = wc_create_order();
     $o->add_product(wc_get_product(12), 1);
     $o->set_billing_first_name('Uji'); $o->set_billing_email('uji@example.com');
     $o->set_payment_method('coolpay'); $o->set_payment_method_title('Bayar dengan CoolPay');
     $o->calculate_totals();
+    $o->save();
     $o->update_meta_data('_coolpay_merchant_ref', 'WC-' . $o->get_id());
-    $o->update_meta_data('_coolpay_mode', 'sandbox');
+    $o->update_meta_data('_coolpay_mode', '${mode}');
+    $o->update_meta_data('_coolpay_sessions', array(array('id' => 'cs_e2e_fixture_' . $o->get_id(), 'mode' => '${mode}', 'amount' => (int) $o->get_total(), 'expires_at' => time() + 3600, 'attempt' => 1, 'status' => 'open')));
     $o->save();
     echo wp_json_encode(array('id' => $o->get_id()));
   `).id;
@@ -46,13 +52,13 @@ function pendingFixture(): number {
 
 const json = { 'content-type': 'application/json' };
 
-/** The fixture order, deleted after the test even when it fails. */
-let fixtureId = 0;
+/** The fixture orders, deleted after the test even when it fails. */
+let fixtureIds: number[] = [];
 test.afterEach(() => {
-  if (fixtureId) {
-    wp('eval', `$o = wc_get_order(${fixtureId}); if ($o) { $o->delete(true); }`);
-    fixtureId = 0;
+  for (const id of fixtureIds) {
+    wp('eval', `$o = wc_get_order(${id}); if ($o) { $o->delete(true); }`);
   }
+  fixtureIds = [];
 });
 
 test('forged, replayed and unknown callbacks change nothing', async ({ request, browser }) => {
@@ -61,7 +67,7 @@ test('forged, replayed and unknown callbacks change nothing', async ({ request, 
 
   // 1. Forged: a PAID callback with a wrong signature for a pending order: 401, the order stays pending.
   const pendingId = pendingFixture();
-  fixtureId = pendingId;
+  fixtureIds.push(pendingId);
   const pendingBefore = order(pendingId);
   const forged = body({ merchant_ref: `WC-${pendingId}`, amount: Number(pendingBefore.total), total_paid: Number(pendingBefore.total) });
   for (const signature of [sign(forged, 'cp_test_whsec_not_the_real_secret'), 'sha256=' + '0'.repeat(64), '']) {
@@ -171,9 +177,65 @@ test('forged, replayed and unknown callbacks change nothing', async ({ request, 
   expect(paidEnd.notes).toEqual(paidBefore.notes);
 
   // Back in Mode uji the same test callback is accepted again (proves the mode, not the signature, decided above).
-  const accepted = body({ merchant_ref: `WC-${pendingId}`, amount: Number(pendingBefore.total), total_paid: Number(pendingBefore.total), reference: 'TEST-9005' });
-  const back = await request.post(CALLBACK, { data: accepted, headers: { ...json, 'x-coolpay-signature': sign(accepted) } });
-  expect(back.status()).toBe(200);
-  expect(await back.json()).toEqual({ result: 'complete', reason: 'paid' });
-  expect(order(pendingId).status).toBe('processing');
+  // At the same time: the gateway is hidden at checkout ("Aktifkan CoolPay" off), which must not stop callbacks or the
+  // status endpoint; the callback carries another merchant code than the learned one, which must not drop the
+  // payment; and the whole callback (order completed, e-mails queued) must answer well within CoolPay's 10 s limit.
+  const codesBefore = wp('eval', `echo wp_json_encode(get_option('coolpay_wc_merchant_codes', array()));`);
+  setGatewayOption('enabled', 'no');
+  try {
+    expect(wp('eval', `echo WC()->payment_gateways()->payment_gateways()['coolpay']->is_available() ? 'shown' : 'hidden';`)).toBe('hidden');
+    const accepted = body({
+      merchant_ref: `WC-${pendingId}`,
+      amount: Number(pendingBefore.total),
+      total_paid: Number(pendingBefore.total),
+      reference: 'TEST-9005',
+      merchant_code: 'MRC-0000001',
+    });
+    const queuedEmails = () => Number(wp('action-scheduler', 'action', 'list', '--hook=woocommerce_send_queued_transactional_email', '--format=count'));
+    const queuedBefore = queuedEmails();
+    const started = Date.now();
+    const back = await request.post(CALLBACK, { data: accepted, headers: { ...json, 'x-coolpay-signature': sign(accepted) } });
+    const elapsed = Date.now() - started;
+    console.log(`signed PAID callback answered in ${elapsed} ms`);
+    expect(back.status()).toBe(200);
+    expect(await back.json()).toEqual({ result: 'complete', reason: 'paid' });
+    expect(elapsed).toBeLessThan(3000);
+    expect(order(pendingId).status).toBe('processing');
+    // The order e-mails were queued for after the answer, not sent inside the callback.
+    expect(queuedEmails()).toBeGreaterThan(queuedBefore);
+    expect(coolpayLog(`Callback TEST-9005 carries merchant code MRC-0000001`).length).toBe(1);
+
+    const key = wp('eval', `echo wc_get_order(${pendingId})->get_order_key();`);
+    const status = await request.get(`/?rest_route=/coolpay/v1/order-status&order_id=${pendingId}&key=${encodeURIComponent(key)}`);
+    expect(status.status()).toBe(200);
+    expect(await status.json()).toMatchObject({ status: 'paid' });
+  } finally {
+    setGatewayOption('enabled', 'yes');
+    wpEvalWithEnv(`update_option('coolpay_wc_merchant_codes', json_decode(getenv('COOLPAY_E2E_VALUE'), true), false);`, { COOLPAY_E2E_VALUE: codesBefore });
+  }
+});
+
+test('a verified live payment ignored in test mode leaves a staff note on its order', async ({ request }) => {
+  const liveSecret = 'cp_live_whsec_' + randomBytes(24).toString('hex');
+  const id = pendingFixture('live');
+  fixtureIds.push(id);
+  setGatewaySecret('live_callback_secret', liveSecret);
+  try {
+    const amount = Number(order(id).total);
+    const live = body({ merchant_ref: `WC-${id}`, amount, total_paid: amount, reference: 'LIVE-9101', sandbox: false });
+    for (let i = 0; i < 2; i++) {
+      const res = await request.post(CALLBACK, { data: live, headers: { ...json, 'x-coolpay-signature': sign(live, liveSecret) } });
+      expect(res.status()).toBe(200);
+      expect(await res.json()).toEqual({ result: 'ignored', reason: 'inactive_mode' });
+    }
+  } finally {
+    setGatewaySecret('live_callback_secret', '');
+  }
+  const o = order(id);
+  expect(o.status).toBe('pending');
+  expect(o.transaction_id).toBe('');
+  // One note (the resend is not noted twice), naming the reference.
+  const notes = o.notes.filter((n) => n.includes('LIVE-9101'));
+  expect(notes.length).toBe(1);
+  expect(notes[0]).toContain('mode uji');
 });
