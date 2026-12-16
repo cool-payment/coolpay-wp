@@ -52,13 +52,21 @@ function pendingFixture(mode: 'sandbox' | 'live' = 'sandbox'): number {
 
 const json = { 'content-type': 'application/json' };
 
-/** The fixture orders, deleted after the test even when it fails. */
+/**
+ * The fixture orders, deleted after the test even when it fails. The merchant codes the plugin learns from the
+ * verified callbacks of these tests (a dummy live secret, another merchant code) are put back as they were.
+ */
 let fixtureIds: number[] = [];
+let codesBefore = '';
+test.beforeEach(() => {
+  codesBefore = wp('eval', `echo wp_json_encode(get_option('coolpay_wc_merchant_codes', array()));`);
+});
 test.afterEach(() => {
   for (const id of fixtureIds) {
     wp('eval', `$o = wc_get_order(${id}); if ($o) { $o->delete(true); }`);
   }
   fixtureIds = [];
+  wpEvalWithEnv(`update_option('coolpay_wc_merchant_codes', json_decode(getenv('COOLPAY_E2E_VALUE'), true), false);`, { COOLPAY_E2E_VALUE: codesBefore });
 });
 
 test('forged, replayed and unknown callbacks change nothing', async ({ request, browser }) => {
@@ -180,7 +188,6 @@ test('forged, replayed and unknown callbacks change nothing', async ({ request, 
   // At the same time: the gateway is hidden at checkout ("Aktifkan CoolPay" off), which must not stop callbacks or the
   // status endpoint; the callback carries another merchant code than the learned one, which must not drop the
   // payment; and the whole callback (order completed, e-mails queued) must answer well within CoolPay's 10 s limit.
-  const codesBefore = wp('eval', `echo wp_json_encode(get_option('coolpay_wc_merchant_codes', array()));`);
   setGatewayOption('enabled', 'no');
   try {
     expect(wp('eval', `echo WC()->payment_gateways()->payment_gateways()['coolpay']->is_available() ? 'shown' : 'hidden';`)).toBe('hidden');
@@ -191,7 +198,9 @@ test('forged, replayed and unknown callbacks change nothing', async ({ request, 
       reference: 'TEST-9005',
       merchant_code: 'MRC-0000001',
     });
-    const queuedEmails = () => Number(wp('action-scheduler', 'action', 'list', '--hook=woocommerce_send_queued_transactional_email', '--format=count'));
+    // All statuses, no page limit (the wp-cli list stops at 5 rows by default).
+    const queuedEmails = () =>
+      Number(wp('eval', `echo count(as_get_scheduled_actions(array('hook' => 'woocommerce_send_queued_transactional_email', 'per_page' => -1, 'status' => ''), 'ids'));`));
     const queuedBefore = queuedEmails();
     const started = Date.now();
     const back = await request.post(CALLBACK, { data: accepted, headers: { ...json, 'x-coolpay-signature': sign(accepted) } });
@@ -201,8 +210,9 @@ test('forged, replayed and unknown callbacks change nothing', async ({ request, 
     expect(await back.json()).toEqual({ result: 'complete', reason: 'paid' });
     expect(elapsed).toBeLessThan(3000);
     expect(order(pendingId).status).toBe('processing');
-    // The order e-mails were queued for after the answer, not sent inside the callback.
-    expect(queuedEmails()).toBeGreaterThan(queuedBefore);
+    // The order e-mails were queued (Action Scheduler) instead of sent inside the callback. WooCommerce writes the
+    // queue at shutdown, after the answer has gone out, so wait for it briefly.
+    await expect.poll(queuedEmails, { timeout: 15_000 }).toBeGreaterThan(queuedBefore);
     expect(coolpayLog(`Callback TEST-9005 carries merchant code MRC-0000001`).length).toBe(1);
 
     const key = wp('eval', `echo wc_get_order(${pendingId})->get_order_key();`);
@@ -211,7 +221,6 @@ test('forged, replayed and unknown callbacks change nothing', async ({ request, 
     expect(await status.json()).toMatchObject({ status: 'paid' });
   } finally {
     setGatewayOption('enabled', 'yes');
-    wpEvalWithEnv(`update_option('coolpay_wc_merchant_codes', json_decode(getenv('COOLPAY_E2E_VALUE'), true), false);`, { COOLPAY_E2E_VALUE: codesBefore });
   }
 });
 
