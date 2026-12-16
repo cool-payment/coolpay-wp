@@ -36,6 +36,12 @@
             "dealerdirect/phpcodesniffer-composer-installer": true
         }
     },
+    "extra": {
+        "coolpay-php": {
+            "commit": "ecb5568388ec829a77f52c038764da32703daff0",
+            "note": "The coolpay-php commit the release zip bundles. bin/build-zip.sh refuses to build when ../coolpay-php is at another commit."
+        }
+    },
     "scripts": {
         "test": "phpunit",
         "lint": "phpcs"
