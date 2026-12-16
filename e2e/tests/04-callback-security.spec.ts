@@ -202,6 +202,9 @@ test('forged, replayed and unknown callbacks change nothing', async ({ request, 
     const queuedEmails = () =>
       Number(wp('eval', `echo count(as_get_scheduled_actions(array('hook' => 'woocommerce_send_queued_transactional_email', 'per_page' => -1, 'status' => ''), 'ids'));`));
     const queuedBefore = queuedEmails();
+    // The CoolPay log keeps earlier runs, so count the warning before and after this callback.
+    const codeWarning = `Callback TEST-9005 carries merchant code MRC-0000001`;
+    const warningsBefore = coolpayLog(codeWarning).length;
     const started = Date.now();
     const back = await request.post(CALLBACK, { data: accepted, headers: { ...json, 'x-coolpay-signature': sign(accepted) } });
     const elapsed = Date.now() - started;
@@ -213,7 +216,7 @@ test('forged, replayed and unknown callbacks change nothing', async ({ request, 
     // The order e-mails were queued (Action Scheduler) instead of sent inside the callback. WooCommerce writes the
     // queue at shutdown, after the answer has gone out, so wait for it briefly.
     await expect.poll(queuedEmails, { timeout: 15_000 }).toBeGreaterThan(queuedBefore);
-    expect(coolpayLog(`Callback TEST-9005 carries merchant code MRC-0000001`).length).toBe(1);
+    expect(coolpayLog(codeWarning).length).toBe(warningsBefore + 1);
 
     const key = wp('eval', `echo wc_get_order(${pendingId})->get_order_key();`);
     const status = await request.get(`/?rest_route=/coolpay/v1/order-status&order_id=${pendingId}&key=${encodeURIComponent(key)}`);
