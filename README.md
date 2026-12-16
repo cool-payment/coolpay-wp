@@ -146,7 +146,7 @@ vendor/bin/phpcs                 # WordPress-Extra + PHPCompatibilityWP (PHP 7.4
 bin/build-zip.sh                 # dist/coolpay-for-woocommerce-<versi>.zip
 ```
 
-Zip rilis membawa tepat commit `coolpay-php` yang tercatat di `composer.json` (`extra.coolpay-php.commit`, sama dengan `composer.lock`). `bin/build-zip.sh` berhenti jika `../coolpay-php` ada di commit lain. Untuk pindah ke versi library yang lebih baru: ubah commit tersebut, jalankan `composer update coolpay-id/coolpay-php`, uji, lalu commit.
+Zip rilis membawa tepat commit `coolpay-php` yang tercatat di `composer.json` (`extra.coolpay-php.commit`, sama dengan `composer.lock`). `bin/build-zip.sh` mengambil file library yang dikirim (`src/`, `init.php`, `LICENSE`) dari commit itu dengan `git archive`, bukan dari working tree, lalu membandingkan salinan di `vendor/` dengan commit itu. Build berhenti jika ada perbedaan, atau jika `../coolpay-php` tidak punya commit tersebut. `../coolpay-php` boleh berada di commit yang lebih baru. Untuk pindah ke versi library yang lebih baru: ubah commit tersebut, jalankan `composer update coolpay-id/coolpay-php`, uji, lalu commit.
 
 Uji end-to-end (Playwright) ada di folder `e2e/` dan berjalan terhadap situs WordPress lokal serta sandbox CoolPay:
 

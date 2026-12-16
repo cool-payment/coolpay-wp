@@ -9,8 +9,10 @@
 #   COMPOSER       Composer command (default: composer on PATH, or the plugin lab composer.phar)
 #   COOLPAY_PHP    path to the coolpay-php library repository (default: ../coolpay-php)
 #
-# The library commit is pinned in composer.json (extra.coolpay-php.commit). The build archives exactly that commit
-# and stops when the library repository is at another commit, so a rebuild never ships different library code.
+# The library commit is pinned in composer.json (extra.coolpay-php.commit, also in composer.lock). The shipped
+# library files (src/, init.php, LICENSE) are taken from exactly that commit with git archive, never from the working
+# tree, and the vendor copy in the zip is compared with them: any difference stops the build. The library repository
+# may be at a later commit; the build stops only when it does not have the pinned one.
 # To move to a newer library: update the pin, run `composer update coolpay-id/coolpay-php`, test, commit.
 set -euo pipefail
 
@@ -59,11 +61,10 @@ PIN="$("${PHP}" -r '$c = json_decode((string) file_get_contents($argv[1]), true)
 [[ "${PIN}" =~ ^[0-9a-f]{40}$ ]] || { echo "composer.json has no full extra.coolpay-php.commit" >&2; exit 1; }
 LOCKED="$("${PHP}" -r '$l = json_decode((string) file_get_contents($argv[1]), true); foreach ($l["packages"] as $p) { if ($p["name"] === "coolpay-id/coolpay-php") { echo (string) ($p["dist"]["reference"] ?? ""); } }' "${ROOT}/composer.lock")"
 [[ "${LOCKED}" == "${PIN}" ]] || { echo "composer.lock has coolpay-php ${LOCKED:-none}, the pin is ${PIN}: run composer update coolpay-id/coolpay-php" >&2; exit 1; }
-git -C "${SDK}" rev-parse --git-dir >/dev/null 2>&1 || { echo "${SDK} is not a git repository: cannot check the pinned coolpay-php commit" >&2; exit 1; }
-HEAD_SHA="$(git -C "${SDK}" rev-parse HEAD)"
-[[ "${HEAD_SHA}" == "${PIN}" ]] || { echo "coolpay-php is at ${HEAD_SHA}, the plugin pins ${PIN}: check out the pinned commit or update the pin" >&2; exit 1; }
+git -C "${SDK}" rev-parse --git-dir >/dev/null 2>&1 || { echo "${SDK} is not a git repository: cannot take the pinned coolpay-php commit" >&2; exit 1; }
+git -C "${SDK}" cat-file -e "${PIN}^{commit}" 2>/dev/null || { echo "${SDK} does not have the pinned coolpay-php commit ${PIN}: fetch it, or update the pin" >&2; exit 1; }
 git -C "${SDK}" archive --format=tar "${PIN}" | tar -x -C "${BUILD}/coolpay-php"
-echo "coolpay-php: ${PIN} (pinned)"
+echo "coolpay-php: ${PIN} (pinned; library repository HEAD $(git -C "${SDK}" rev-parse --short HEAD))"
 
 (
   cd "${STAGE}"
@@ -71,6 +72,16 @@ echo "coolpay-php: ${PIN} (pinned)"
     --no-interaction --no-progress --prefer-dist --quiet
 )
 rm -f "${STAGE}/composer.lock" "${STAGE}/composer.json"
+
+# The library files in the zip must be exactly those of the pinned commit.
+PINNED_COPY="${BUILD}/coolpay-php-pinned"
+mkdir -p "${PINNED_COPY}"
+git -C "${SDK}" archive --format=tar "${PIN}" src init.php LICENSE | tar -x -C "${PINNED_COPY}"
+VENDORED="${STAGE}/vendor/coolpay-id/coolpay-php"
+for part in src init.php LICENSE; do
+  diff -r "${PINNED_COPY}/${part}" "${VENDORED}/${part}" >/dev/null \
+    || { echo "vendor/coolpay-id/coolpay-php/${part} differs from coolpay-php ${PIN}" >&2; exit 1; }
+done
 find "${STAGE}" -name '.DS_Store' -delete
 
 # 3. Zip with the plugin folder at the root.
