@@ -56,7 +56,6 @@ final class SessionPayloadTest extends TestCase {
 				'prefix'        => 'WC-',
 				'methods'       => array(),
 				'lifetime'      => 86400,
-				'site_url'      => 'http://localhost:8081',
 				'fallback_name' => 'Pesanan #21',
 				'attempt'       => 1,
 			),
@@ -211,44 +210,117 @@ final class SessionPayloadTest extends TestCase {
 		$this->assertFalse( CoolPay_WC_Session_Payload::amount_allowed( 100000001 ) );
 	}
 
-	public function test_idempotency_key_is_stable_for_the_same_order_and_amount(): void {
+	public function test_idempotency_key_is_merchant_ref_amount_and_attempt(): void {
 		$first  = CoolPay_WC_Session_Payload::build( $this->order(), $this->config() );
 		$second = CoolPay_WC_Session_Payload::build( $this->order(), $this->config() );
 
-		$this->assertSame( $first['idempotency_key'], $second['idempotency_key'] );
-		$this->assertMatchesRegularExpression( '/^wc-[0-9a-f]{64}$/', $first['idempotency_key'] );
+		$this->assertSame( 'WC-21-60000-1', $first['idempotency_key'] );
+		$this->assertSame( $first['idempotency_key'], $second['idempotency_key'], 'a double click or retry of the same attempt gets the same session' );
+		$this->assertSame( 1, $first['attempt'] );
+		$this->assertSame( 'WC-21-60000-2', CoolPay_WC_Session_Payload::build( $this->order(), $this->config( array( 'attempt' => 2 ) ) )['idempotency_key'] );
+		$this->assertSame( 'TOKO-45-125000-3', CoolPay_WC_Session_Payload::idempotency_key( 'TOKO-45', 125000, 3 ) );
+		$this->assertSame( 'WC-45-60000-1', CoolPay_WC_Session_Payload::idempotency_key( 'WC-45', 60000, 0 ) );
 	}
 
-	public function test_idempotency_key_changes_with_amount_items_attempt_order_and_site(): void {
+	public function test_idempotency_key_changes_with_amount_attempt_and_order(): void {
 		$base = CoolPay_WC_Session_Payload::build( $this->order(), $this->config() )['idempotency_key'];
 
 		$keys = array(
 			CoolPay_WC_Session_Payload::build( $this->order( array( 'total' => '55000' ) ), $this->config() )['idempotency_key'],
-			CoolPay_WC_Session_Payload::build(
-				$this->order(
-					array(
-						'total' => '70000',
-						'lines' => array(
-							array(
-								'name'         => 'Kopi Susu Gula Aren',
-								'qty'          => 1,
-								'subtotal'     => '60000',
-								'subtotal_tax' => '0',
-							),
-						),
-					)
-				),
-				$this->config()
-			)['idempotency_key'],
 			CoolPay_WC_Session_Payload::build( $this->order(), $this->config( array( 'attempt' => 2 ) ) )['idempotency_key'],
 			CoolPay_WC_Session_Payload::build( $this->order( array( 'id' => 22 ) ), $this->config() )['idempotency_key'],
-			CoolPay_WC_Session_Payload::build( $this->order(), $this->config( array( 'site_url' => 'https://toko.example' ) ) )['idempotency_key'],
+			CoolPay_WC_Session_Payload::build( $this->order(), $this->config( array( 'prefix' => 'TOKO-' ) ) )['idempotency_key'],
 		);
 
 		foreach ( $keys as $key ) {
 			$this->assertNotSame( $base, $key );
 		}
 		$this->assertCount( count( $keys ), array_unique( $keys ) );
+	}
+
+	/**
+	 * A stored session as CoolPay_WC_Checkout_Session::stored() returns it.
+	 *
+	 * @param array $built      The request it was created from.
+	 * @param int   $expires_at Unix time.
+	 * @param array $overrides  Overrides.
+	 * @return array
+	 */
+	private function stored( array $built, $expires_at, array $overrides = array() ) {
+		return array_replace(
+			array(
+				'id'         => 'cs_1',
+				'token'      => 'tok',
+				'expires_at' => $expires_at,
+				'amount'     => $built['amount'],
+				'hash'       => $built['payload_hash'],
+				'mode'       => 'sandbox',
+			),
+			$overrides
+		);
+	}
+
+	public function test_open_session_with_twenty_minutes_left_is_reused(): void {
+		$now    = 1800000000;
+		$built  = CoolPay_WC_Session_Payload::build( $this->order(), $this->config() );
+		$stored = $this->stored( $built, $now + 86000 );
+
+		$this->assertTrue( CoolPay_WC_Session_Payload::can_reuse( $stored, $built, 'sandbox', $now ) );
+		$this->assertTrue( CoolPay_WC_Session_Payload::can_reuse( $this->stored( $built, $now + 1200 ), $built, 'sandbox', $now ) );
+	}
+
+	public function test_expired_or_nearly_expired_session_gets_a_new_attempt_key(): void {
+		$now     = 1800000000;
+		$counter = 1;
+		$built   = CoolPay_WC_Session_Payload::build( $this->order(), $this->config( array( 'attempt' => $counter ) ) );
+		$this->assertSame( 'WC-21-60000-1', $built['idempotency_key'] );
+
+		foreach ( array( $now - 60, $now, $now + 1199 ) as $expires_at ) {
+			$stored = $this->stored( $built, $expires_at );
+			$this->assertFalse( CoolPay_WC_Session_Payload::can_reuse( $stored, $built, 'sandbox', $now ), 'expires at ' . ( $expires_at - $now ) );
+
+			$attempt = CoolPay_WC_Session_Payload::next_attempt( $stored, $counter );
+			$next    = CoolPay_WC_Session_Payload::build( $this->order(), $this->config( array( 'attempt' => $attempt ) ) );
+			$this->assertSame( 2, $attempt );
+			$this->assertSame( 'WC-21-60000-2', $next['idempotency_key'], 'never the replayed key of the expired session' );
+		}
+
+		// The third session of the same order and amount gets attempt 3.
+		$this->assertSame( 3, CoolPay_WC_Session_Payload::next_attempt( $this->stored( $built, $now - 1 ), 2 ) );
+	}
+
+	public function test_first_session_uses_the_saved_counter(): void {
+		$this->assertSame( 1, CoolPay_WC_Session_Payload::next_attempt( null, 0 ) );
+		$this->assertSame( 1, CoolPay_WC_Session_Payload::next_attempt( null, 1 ) );
+		$this->assertSame( 4, CoolPay_WC_Session_Payload::next_attempt( null, 4 ) );
+	}
+
+	public function test_changed_order_or_mode_is_not_reused(): void {
+		$now    = 1800000000;
+		$built  = CoolPay_WC_Session_Payload::build( $this->order(), $this->config() );
+		$stored = $this->stored( $built, $now + 86000 );
+
+		$other_amount = CoolPay_WC_Session_Payload::build( $this->order( array( 'total' => '55000' ) ), $this->config() );
+		$this->assertFalse( CoolPay_WC_Session_Payload::can_reuse( $stored, $other_amount, 'sandbox', $now ) );
+
+		$other_customer = CoolPay_WC_Session_Payload::build(
+			$this->order(
+				array(
+					'billing' => array(
+						'first_name' => 'Budi',
+						'last_name'  => 'Lain',
+						'email'      => 'budi@example.com',
+						'phone'      => '',
+					),
+				)
+			),
+			$this->config()
+		);
+		$this->assertSame( $built['amount'], $other_customer['amount'] );
+		$this->assertFalse( CoolPay_WC_Session_Payload::can_reuse( $stored, $other_customer, 'sandbox', $now ), 'same amount, other body: the old key would be refused' );
+
+		$this->assertFalse( CoolPay_WC_Session_Payload::can_reuse( $stored, $built, 'live', $now ) );
+		$this->assertFalse( CoolPay_WC_Session_Payload::can_reuse( null, $built, 'sandbox', $now ) );
 	}
 
 	public function test_merchant_ref_round_trip(): void {

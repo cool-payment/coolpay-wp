@@ -46,6 +46,13 @@ final class FakeStore implements CoolPay_WC_Order_Store_Interface {
 	public $session = null;
 
 	/**
+	 * Error thrown by find_order_id(), to stand for a database fault.
+	 *
+	 * @var Throwable|null
+	 */
+	public $throw_on_find = null;
+
+	/**
 	 * Locks currently held.
 	 *
 	 * @var array
@@ -73,6 +80,9 @@ final class FakeStore implements CoolPay_WC_Order_Store_Interface {
 	 */
 	public function find_order_id( $merchant_ref ) {
 		$this->calls[] = 'find:' . $merchant_ref;
+		if ( null !== $this->throw_on_find ) {
+			throw $this->throw_on_find;
+		}
 		return $this->refs[ $merchant_ref ] ?? null;
 	}
 

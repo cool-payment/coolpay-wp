@@ -25,13 +25,18 @@ final class CoolPay_WC_Api {
 	const METHODS_TTL = 3600;
 
 	/**
-	 * A CoolPay client for the saved key (or the given one).
+	 * A CoolPay client for the key of the active mode (or the given key).
 	 *
-	 * @param string|null $secret_key Key; the saved key when null.
+	 * @param string|null $secret_key Key; the key of the active mode when null.
 	 * @return Client
 	 * @throws InvalidArgumentException When the key is missing or malformed.
+	 * @throws CoolPay_WC_Config_Exception When COOLPAY_API_BASE or COOLPAY_JS_BASE is not allowed.
 	 */
 	public static function client( $secret_key = null ) {
+		$error = CoolPay_WC_Settings::base_url_error();
+		if ( '' !== $error ) {
+			throw new CoolPay_WC_Config_Exception( esc_html( $error ) );
+		}
 		$key = null === $secret_key ? CoolPay_WC_Settings::secret_key() : trim( (string) $secret_key );
 		return new Client(
 			$key,
@@ -70,7 +75,7 @@ final class CoolPay_WC_Api {
 	 */
 	public static function payment_methods( $refresh = false, $secret_key = null ) {
 		$key       = null === $secret_key ? CoolPay_WC_Settings::secret_key() : trim( (string) $secret_key );
-		$transient = 'coolpay_wc_methods_' . substr( hash( 'sha256', CoolPay_WC_Settings::api_base() . '|' . $key ), 0, 16 );
+		$transient = self::methods_transient( $key );
 		if ( ! $refresh ) {
 			$cached = get_transient( $transient );
 			if ( is_array( $cached ) ) {
@@ -97,6 +102,17 @@ final class CoolPay_WC_Api {
 	}
 
 	/**
+	 * Name of the transient that caches the method list of a key (the key of the active mode by default).
+	 *
+	 * @param string|null $secret_key Key.
+	 * @return string
+	 */
+	public static function methods_transient( $secret_key = null ) {
+		$key = null === $secret_key ? CoolPay_WC_Settings::secret_key() : trim( (string) $secret_key );
+		return 'coolpay_wc_methods_' . substr( hash( 'sha256', CoolPay_WC_Settings::api_base() . '|' . $key ), 0, 16 );
+	}
+
+	/**
 	 * The display name of a method code (`VA_BCA` or `va_bca`) from the cached list, or the code itself.
 	 *
 	 * @param string $code Method code.
@@ -107,8 +123,7 @@ final class CoolPay_WC_Api {
 		if ( '' === $code ) {
 			return '';
 		}
-		$transient = 'coolpay_wc_methods_' . substr( hash( 'sha256', CoolPay_WC_Settings::api_base() . '|' . CoolPay_WC_Settings::secret_key() ), 0, 16 );
-		$cached    = get_transient( $transient );
+		$cached = get_transient( self::methods_transient() );
 		if ( is_array( $cached ) ) {
 			foreach ( $cached as $method ) {
 				if ( isset( $method['code'] ) && strtolower( $method['code'] ) === $code ) {
@@ -127,6 +142,9 @@ final class CoolPay_WC_Api {
 	 * @return string
 	 */
 	public static function admin_message( $error ) {
+		if ( $error instanceof CoolPay_WC_Config_Exception ) {
+			return $error->getMessage();
+		}
 		if ( $error instanceof InvalidArgumentException ) {
 			return __( 'The secret key is not valid. Copy the secret key (cp_test_sk_ or cp_live_sk_) again from the CoolPay dashboard, menu Integration.', 'coolpay-for-woocommerce' );
 		}

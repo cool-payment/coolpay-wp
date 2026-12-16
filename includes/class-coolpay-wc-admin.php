@@ -47,11 +47,15 @@ final class CoolPay_WC_Admin {
 		wp_enqueue_style( 'coolpay-wc-admin', COOLPAY_WC_URL . 'assets/css/admin.css', array(), COOLPAY_WC_VERSION );
 		wp_enqueue_script( 'coolpay-wc-admin', COOLPAY_WC_URL . 'assets/js/admin.js', array(), COOLPAY_WC_VERSION, true );
 		$data = array(
-			'ajaxUrl'  => admin_url( 'admin-ajax.php' ),
-			'action'   => self::AJAX_ACTION,
-			'nonce'    => wp_create_nonce( self::AJAX_ACTION ),
-			'keyField' => 'woocommerce_coolpay_secret_key',
-			'strings'  => array(
+			'ajaxUrl'   => admin_url( 'admin-ajax.php' ),
+			'action'    => self::AJAX_ACTION,
+			'nonce'     => wp_create_nonce( self::AJAX_ACTION ),
+			'modeField' => 'woocommerce_coolpay_mode',
+			'keyFields' => array(
+				'sandbox' => 'woocommerce_coolpay_test_secret_key',
+				'live'    => 'woocommerce_coolpay_live_secret_key',
+			),
+			'strings'   => array(
 				'testing' => __( 'Testing...', 'coolpay-for-woocommerce' ),
 				'failed'  => __( 'The test could not run. Reload the page and try again.', 'coolpay-for-woocommerce' ),
 				'copied'  => __( 'Copied', 'coolpay-for-woocommerce' ),
@@ -69,12 +73,18 @@ final class CoolPay_WC_Admin {
 			wp_send_json_error( array( 'message' => __( 'You are not allowed to do this.', 'coolpay-for-woocommerce' ) ), 403 );
 		}
 
-		$key = isset( $_POST['secret_key'] ) ? trim( sanitize_text_field( wp_unslash( $_POST['secret_key'] ) ) ) : '';
+		$mode = isset( $_POST['mode'] ) ? sanitize_key( wp_unslash( $_POST['mode'] ) ) : '';
+		$mode = in_array( $mode, CoolPay_WC_Settings::MODES, true ) ? $mode : CoolPay_WC_Settings::mode();
+		$key  = isset( $_POST['secret_key'] ) ? trim( sanitize_text_field( wp_unslash( $_POST['secret_key'] ) ) ) : '';
 		if ( '' === $key ) {
-			$key = CoolPay_WC_Settings::secret_key();
+			$key = CoolPay_WC_Settings::secret_key( $mode );
 		}
 		if ( '' === $key ) {
 			wp_send_json_error( array( 'message' => __( 'Enter the secret key first.', 'coolpay-for-woocommerce' ) ) );
+		}
+		$key_mode = CoolPay_WC_Settings::key_mode( $key );
+		if ( '' !== $key_mode && $key_mode !== $mode ) {
+			wp_send_json_error( array( 'message' => __( 'This secret key is for the other mode. Test keys start with cp_test_sk_, live keys with cp_live_sk_.', 'coolpay-for-woocommerce' ) ) );
 		}
 
 		try {
@@ -90,21 +100,21 @@ final class CoolPay_WC_Admin {
 				$names[] = $method['name'];
 			}
 		}
-		$mode    = 'live' === CoolPay_WC_Settings::mode( $key ) ? __( 'live', 'coolpay-for-woocommerce' ) : __( 'test', 'coolpay-for-woocommerce' );
+		$label   = 'live' === $mode ? __( 'live', 'coolpay-for-woocommerce' ) : __( 'test', 'coolpay-for-woocommerce' );
 		$message = sprintf(
 			/* translators: 1: mode (test or live), 2: number of payment methods, 3: list of payment methods. */
 			_n( 'Connected to CoolPay in %1$s mode. %2$d payment method is active: %3$s.', 'Connected to CoolPay in %1$s mode. %2$d payment methods are active: %3$s.', count( $names ), 'coolpay-for-woocommerce' ),
-			$mode,
+			$label,
 			count( $names ),
 			implode( ', ', $names )
 		);
-		if ( 1 !== preg_match( CoolPay_WC_Settings::CALLBACK_SECRET_PATTERN, CoolPay_WC_Settings::callback_secret() ) ) {
-			$message .= ' ' . __( 'The callback secret is not saved yet: without it, payments cannot be confirmed.', 'coolpay-for-woocommerce' );
+		if ( CoolPay_WC_Settings::secret_mode( CoolPay_WC_Settings::callback_secret( $mode ) ) !== $mode ) {
+			$message .= ' ' . __( 'The callback secret of this mode is not saved yet: without it, payments cannot be confirmed.', 'coolpay-for-woocommerce' );
 		}
 		wp_send_json_success(
 			array(
 				'message' => $message,
-				'mode'    => CoolPay_WC_Settings::mode( $key ),
+				'mode'    => $mode,
 				'count'   => count( $names ),
 			)
 		);
@@ -125,8 +135,11 @@ final class CoolPay_WC_Admin {
 		if ( 'IDR' !== get_woocommerce_currency() ) {
 			$messages[] = __( 'CoolPay only accepts Indonesian rupiah (IDR), so it is hidden at checkout. Change the store currency in WooCommerce, Settings, General.', 'coolpay-for-woocommerce' );
 		}
-		if ( ! CoolPay_WC_Settings::is_configured() ) {
-			$messages[] = __( 'CoolPay is enabled but the secret key or the callback secret is missing, so it is hidden at checkout.', 'coolpay-for-woocommerce' );
+		$url_error = CoolPay_WC_Settings::base_url_error();
+		if ( '' !== $url_error ) {
+			$messages[] = $url_error;
+		} elseif ( ! CoolPay_WC_Settings::is_configured() ) {
+			$messages[] = __( 'CoolPay is enabled but the secret key or the callback secret of the selected mode is missing, so it is hidden at checkout.', 'coolpay-for-woocommerce' );
 		}
 		foreach ( $messages as $message ) {
 			printf( '<div class="notice notice-warning"><p>%s</p></div>', esc_html( $message ) );

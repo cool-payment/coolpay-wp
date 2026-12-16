@@ -12,6 +12,8 @@ defined( 'ABSPATH' ) || exit;
  * `GET /v1/checkout/sessions/{id}`) does to an order. Pure: plain arrays in, a decision out.
  *
  * Rules (docs/popup-checkout.md section 7 of the CoolPay API):
+ * - an event acts only when its mode (sandbox flag, and for a callback the mode of the verifying secret) is the
+ *   active mode of the store and the mode the order's session was created in;
  * - each (reference, status) is processed once;
  * - a PAID payment completes the order, also after the order was failed or cancelled (a late payment wins);
  * - a second PAID payment with another reference on a paid order is a duplicate payment, flagged for a manual refund;
@@ -51,15 +53,20 @@ final class CoolPay_WC_Payment_State {
 	 *                      `amount` (int rupiah), `mode` (`sandbox`|`live`|null: the mode the session was created in),
 	 *                      `processed` (list of event keys), `session_ended` (bool|null, only for EXPIRED).
 	 * @param array $event  `status` (PAID|FAILED|EXPIRED), `reference`, `amount` (int), `sandbox` (bool),
-	 *                      `merchant_code` (string|null).
-	 * @param array $config `mode` (`sandbox`|`live`: the mode of the configured key), `merchant_code` (string, empty
+	 *                      `merchant_code` (string|null), `mode` (only for a callback: the mode of the callback
+	 *                      secret that verified it).
+	 * @param array $config `mode` (`sandbox`|`live`: the active mode of the store), `merchant_code` (string, empty
 	 *                      when not configured).
 	 * @return array `action` (one of the constants), `reason` (a stable code), `record` (bool: remember the event key).
 	 */
 	public static function decide( array $order, array $event, array $config ) {
-		$event_sandbox = isset( $event['sandbox'] ) ? (bool) $event['sandbox'] : null;
+		// An event acts only in the active mode of the store: a test payment can never pay an order of a live store.
+		$event_sandbox = isset( $event['sandbox'] ) && is_bool( $event['sandbox'] ) ? $event['sandbox'] : null;
 		$config_mode   = (string) ( $config['mode'] ?? '' );
-		if ( null === $event_sandbox || ( 'sandbox' === $config_mode ) !== $event_sandbox ) {
+		if ( null === $event_sandbox || ! in_array( $config_mode, array( 'sandbox', 'live' ), true ) || ( 'sandbox' === $config_mode ) !== $event_sandbox ) {
+			return self::result( self::IGNORE, 'mode_mismatch', false );
+		}
+		if ( isset( $event['mode'] ) && $event['mode'] !== $config_mode ) {
 			return self::result( self::IGNORE, 'mode_mismatch', false );
 		}
 		$order_mode = isset( $order['mode'] ) ? (string) $order['mode'] : '';

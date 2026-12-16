@@ -34,7 +34,8 @@ final class CoolPay_WC_Payment_Processor {
 	private $logger;
 
 	/**
-	 * `callback_secret`, `mode` (`sandbox`|`live`), `merchant_code` (optional).
+	 * `callback_secrets` (mode => callback secret, every saved valid secret), `mode` (the active mode,
+	 * `sandbox`|`live`), `merchant_code` (optional).
 	 *
 	 * @var array
 	 */
@@ -45,20 +46,28 @@ final class CoolPay_WC_Payment_Processor {
 	 *
 	 * @param CoolPay_WC_Order_Store_Interface $store  Order store.
 	 * @param CoolPay_WC_Logger_Interface      $logger Logger.
-	 * @param array                            $config `callback_secret`, `mode`, `merchant_code`.
+	 * @param array                            $config `callback_secrets`, `mode`, `merchant_code`.
 	 */
 	public function __construct( CoolPay_WC_Order_Store_Interface $store, CoolPay_WC_Logger_Interface $logger, array $config ) {
 		$this->store  = $store;
 		$this->logger = $logger;
 		$this->config = $config + array(
-			'callback_secret' => '',
-			'mode'            => 'sandbox',
-			'merchant_code'   => '',
+			'callback_secrets' => array(),
+			'mode'             => 'sandbox',
+			'merchant_code'    => '',
 		);
 	}
 
 	/**
 	 * Handles one callback request.
+	 *
+	 * Test and live callbacks share one callback URL and one ordered delivery queue per merchant: a refused
+	 * callback is sent again for about an hour and holds every later callback. So the answer is:
+	 * - 401 only when no saved callback secret verifies the signature;
+	 * - 200 with `result: ignored` for a verified callback this store does not act on (other mode, sandbox flag
+	 *   that disagrees with the secret, other merchant, unknown order, unreadable body); the order is not touched;
+	 * - 200 with the decision for a callback that was applied (or found already applied);
+	 * - 5xx only for faults that may pass (the order is locked by another request, a database error).
 	 *
 	 * @param string      $method    HTTP method.
 	 * @param string      $raw_body  Raw request body, exactly as received.
@@ -70,33 +79,57 @@ final class CoolPay_WC_Payment_Processor {
 			return self::response( 405, array( 'error' => 'method_not_allowed' ) );
 		}
 
+		$raw_body  = (string) $raw_body;
+		$signature = null === $signature ? null : (string) $signature;
+		$mode      = $this->verifying_mode( $raw_body, $signature );
+		if ( null === $mode ) {
+			$this->logger->log( 'warning', 'Callback refused (401): no saved callback secret verifies the signature.' );
+			return self::response( 401, array( 'error' => 'invalid_signature' ) );
+		}
+
 		try {
-			$event = Webhook::constructEvent( (string) $raw_body, null === $signature ? null : (string) $signature, (string) $this->config['callback_secret'] );
+			$event = Webhook::constructEvent( $raw_body, $signature, (string) $this->config['callback_secrets'][ $mode ] );
 		} catch ( SignatureVerificationException $e ) {
 			$this->logger->log( 'warning', 'Callback refused (401): ' . $e->getMessage() );
 			return self::response( 401, array( 'error' => 'invalid_signature' ) );
 		} catch ( UnexpectedValueException $e ) {
-			$this->logger->log( 'warning', 'Callback refused (400): ' . $e->getMessage() );
-			return self::response( 400, array( 'error' => 'malformed_body' ) );
+			// Signed by CoolPay but unreadable: sending it again cannot fix it, so do not hold the queue.
+			$this->logger->log( 'error', sprintf( 'Signed %s callback with an unreadable body ignored: %s', $mode, $e->getMessage() ) );
+			return self::ignored( 'malformed_body' );
 		}
+		$event['mode'] = $mode;
 
+		$reference    = (string) $event['reference'];
 		$merchant_ref = isset( $event['merchant_ref'] ) && is_string( $event['merchant_ref'] ) ? $event['merchant_ref'] : '';
-		$order_id     = '' === $merchant_ref ? null : $this->store->find_order_id( $merchant_ref );
-		if ( null === $order_id ) {
-			$this->logger->log(
-				'notice',
-				sprintf( 'Callback %s for unknown merchant_ref "%s" (reference %s) ignored.', $event['event'], $merchant_ref, $event['reference'] )
-			);
-			return self::response(
-				200,
-				array(
-					'result' => 'ignored',
-					'reason' => 'unknown_order',
-				)
-			);
+
+		$sandbox = $event['sandbox'] ?? null;
+		if ( ! is_bool( $sandbox ) || ( 'sandbox' === $mode ) !== $sandbox ) {
+			$this->logger->log( 'warning', sprintf( 'Callback %s (%s) ignored: signed with the %s callback secret but its sandbox flag is %s.', $reference, $merchant_ref, $mode, is_bool( $sandbox ) ? ( $sandbox ? 'true' : 'false' ) : 'missing' ) );
+			return self::ignored( 'mode_mismatch' );
+		}
+		if ( $mode !== $this->config['mode'] ) {
+			$this->logger->log( 'notice', sprintf( 'Callback %s (%s) ignored: it is a %s callback and the store is in %s mode.', $reference, $merchant_ref, $mode, $this->config['mode'] ) );
+			return self::ignored( 'inactive_mode' );
 		}
 
-		$decision = $this->process_event( $order_id, $event, 'callback' );
+		$merchant_code = trim( (string) $this->config['merchant_code'] );
+		if ( '' !== $merchant_code && isset( $event['merchant_code'] ) && 0 !== strcasecmp( $merchant_code, (string) $event['merchant_code'] ) ) {
+			$this->logger->log( 'warning', sprintf( 'Callback %s (%s) ignored: merchant code %s is not %s.', $reference, $merchant_ref, (string) $event['merchant_code'], $merchant_code ) );
+			return self::ignored( 'merchant_mismatch' );
+		}
+
+		try {
+			$order_id = '' === $merchant_ref ? null : $this->store->find_order_id( $merchant_ref );
+			if ( null === $order_id ) {
+				$this->logger->log( 'notice', sprintf( 'Callback %s for unknown merchant_ref "%s" (reference %s) ignored.', $event['event'], $merchant_ref, $reference ) );
+				return self::ignored( 'unknown_order' );
+			}
+
+			$decision = $this->process_event( $order_id, $event, 'callback' );
+		} catch ( Throwable $e ) {
+			$this->logger->log( 'error', sprintf( 'Callback %s (%s) failed, CoolPay will send it again: %s', $reference, $merchant_ref, $e->getMessage() ) );
+			return self::response( 500, array( 'error' => 'internal_error' ) );
+		}
 		if ( null === $decision ) {
 			// Another request holds the order: let CoolPay deliver this callback again.
 			return self::response( 503, array( 'error' => 'order_busy' ) );
@@ -109,6 +142,23 @@ final class CoolPay_WC_Payment_Processor {
 				'reason' => $decision['reason'],
 			)
 		);
+	}
+
+	/**
+	 * The mode of the saved callback secret that verifies the signature (each secret is tried), or null.
+	 *
+	 * @param string      $raw_body  Raw body.
+	 * @param string|null $signature Signature header.
+	 * @return string|null `sandbox`, `live`, or null.
+	 */
+	private function verifying_mode( $raw_body, $signature ) {
+		foreach ( (array) $this->config['callback_secrets'] as $mode => $secret ) {
+			if ( in_array( $mode, array( 'sandbox', 'live' ), true ) && is_string( $secret ) && '' !== $secret
+				&& Webhook::verifySignature( $raw_body, $signature, $secret ) ) {
+				return $mode;
+			}
+		}
+		return null;
 	}
 
 	/**
@@ -273,6 +323,22 @@ final class CoolPay_WC_Payment_Processor {
 	 */
 	private static function session_sandbox( array $session ) {
 		return 'live' !== ( $session['mode'] ?? 'sandbox' );
+	}
+
+	/**
+	 * A 200 answer for a verified callback this store does not act on.
+	 *
+	 * @param string $reason Reason code.
+	 * @return array
+	 */
+	private static function ignored( $reason ) {
+		return self::response(
+			200,
+			array(
+				'result' => 'ignored',
+				'reason' => $reason,
+			)
+		);
 	}
 
 	/**

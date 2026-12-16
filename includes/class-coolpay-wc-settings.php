@@ -18,9 +18,27 @@ final class CoolPay_WC_Settings {
 
 	const DEFAULT_JS_BASE = 'https://coolpay.id';
 
+	/** Any secret key, test or live (a key typed for "Test connection"). */
 	const SECRET_KEY_PATTERN = '/^cp_(test|live)_sk_[A-Za-z0-9_-]{16,256}$/';
 
+	/** Any callback secret, test or live. */
 	const CALLBACK_SECRET_PATTERN = '/^cp_(test|live)_whsec_[A-Za-z0-9_-]{8,256}$/';
+
+	/** Modes: CoolPay test (sandbox) and live. */
+	const MODES = array( 'sandbox', 'live' );
+
+	/**
+	 * Key prefix of each mode in the settings and in CoolPay secrets.
+	 *
+	 * @var array
+	 */
+	const MODE_PREFIX = array(
+		'sandbox' => 'test',
+		'live'    => 'live',
+	);
+
+	/** Hosts allowed over plain http for COOLPAY_API_BASE and COOLPAY_JS_BASE (local testing only). */
+	const LOOPBACK_HOSTS = array( 'localhost', '127.0.0.1', '::1', '[::1]' );
 
 	/**
 	 * One setting.
@@ -35,42 +53,110 @@ final class CoolPay_WC_Settings {
 	}
 
 	/**
-	 * The secret key.
+	 * The active mode chosen in the settings: `sandbox` (Mode uji) or `live`.
 	 *
 	 * @return string
 	 */
-	public static function secret_key() {
-		return trim( (string) self::get( 'secret_key' ) );
+	public static function mode() {
+		return 'live' === self::get( 'mode', 'sandbox' ) ? 'live' : 'sandbox';
 	}
 
 	/**
-	 * The callback secret.
+	 * A valid mode, or the active one.
 	 *
+	 * @param string|null $mode Mode.
 	 * @return string
 	 */
-	public static function callback_secret() {
-		return trim( (string) self::get( 'callback_secret' ) );
+	private static function mode_or_active( $mode ) {
+		return in_array( $mode, self::MODES, true ) ? $mode : self::mode();
 	}
 
 	/**
-	 * Whether both secrets are set and look valid.
+	 * Setting key of a secret: `test_secret_key`, `live_callback_secret`, ...
 	 *
+	 * @param string $kind `secret_key` or `callback_secret`.
+	 * @param string $mode `sandbox` or `live`.
+	 * @return string
+	 */
+	public static function field( $kind, $mode ) {
+		return self::MODE_PREFIX[ 'live' === $mode ? 'live' : 'sandbox' ] . '_' . $kind;
+	}
+
+	/**
+	 * The secret key of a mode (the active mode by default).
+	 *
+	 * @param string|null $mode Mode.
+	 * @return string
+	 */
+	public static function secret_key( $mode = null ) {
+		return trim( (string) self::get( self::field( 'secret_key', self::mode_or_active( $mode ) ) ) );
+	}
+
+	/**
+	 * The callback secret of a mode (the active mode by default).
+	 *
+	 * @param string|null $mode Mode.
+	 * @return string
+	 */
+	public static function callback_secret( $mode = null ) {
+		return trim( (string) self::get( self::field( 'callback_secret', self::mode_or_active( $mode ) ) ) );
+	}
+
+	/**
+	 * Every saved callback secret that is valid for its mode, by mode. Callbacks of both modes arrive at the same
+	 * URL, so each one is checked against all of them.
+	 *
+	 * @return array `sandbox` and/or `live` => secret.
+	 */
+	public static function callback_secrets() {
+		$secrets = array();
+		foreach ( self::MODES as $mode ) {
+			$secret = self::callback_secret( $mode );
+			if ( self::secret_mode( $secret ) === $mode ) {
+				$secrets[ $mode ] = $secret;
+			}
+		}
+		return $secrets;
+	}
+
+	/**
+	 * The mode of a secret key (`cp_test_sk_`, `cp_live_sk_`), or '' when it is not a valid key.
+	 *
+	 * @param string $secret_key Key.
+	 * @return string
+	 */
+	public static function key_mode( $secret_key ) {
+		if ( 1 !== preg_match( self::SECRET_KEY_PATTERN, (string) $secret_key, $match ) ) {
+			return '';
+		}
+		return 'live' === $match[1] ? 'live' : 'sandbox';
+	}
+
+	/**
+	 * The mode of a callback secret (`cp_test_whsec_`, `cp_live_whsec_`), or '' when it is not a valid secret.
+	 *
+	 * @param string $secret Callback secret.
+	 * @return string
+	 */
+	public static function secret_mode( $secret ) {
+		if ( 1 !== preg_match( self::CALLBACK_SECRET_PATTERN, (string) $secret, $match ) ) {
+			return '';
+		}
+		return 'live' === $match[1] ? 'live' : 'sandbox';
+	}
+
+	/**
+	 * Whether a mode (the active one by default) has a valid secret key and callback secret, and the CoolPay
+	 * addresses are acceptable.
+	 *
+	 * @param string|null $mode Mode.
 	 * @return bool
 	 */
-	public static function is_configured() {
-		return 1 === preg_match( self::SECRET_KEY_PATTERN, self::secret_key() )
-			&& 1 === preg_match( self::CALLBACK_SECRET_PATTERN, self::callback_secret() );
-	}
-
-	/**
-	 * `live` for a `cp_live_sk_` key, `sandbox` otherwise.
-	 *
-	 * @param string|null $secret_key Key; the saved key when null.
-	 * @return string
-	 */
-	public static function mode( $secret_key = null ) {
-		$key = null === $secret_key ? self::secret_key() : (string) $secret_key;
-		return 0 === strpos( $key, 'cp_live_' ) ? 'live' : 'sandbox';
+	public static function is_configured( $mode = null ) {
+		$mode = self::mode_or_active( $mode );
+		return self::key_mode( self::secret_key( $mode ) ) === $mode
+			&& self::secret_mode( self::callback_secret( $mode ) ) === $mode
+			&& '' === self::base_url_error();
 	}
 
 	/**
@@ -121,21 +207,73 @@ final class CoolPay_WC_Settings {
 	}
 
 	/**
-	 * Base URL of the CoolPay API: the COOLPAY_API_BASE constant for local testing, otherwise production.
+	 * Base URL of the CoolPay API: the COOLPAY_API_BASE constant (local testing), otherwise production.
 	 *
 	 * @return string
 	 */
 	public static function api_base() {
-		return untrailingslashit( defined( 'COOLPAY_API_BASE' ) && is_string( COOLPAY_API_BASE ) && '' !== COOLPAY_API_BASE ? COOLPAY_API_BASE : self::DEFAULT_API_BASE );
+		return untrailingslashit( self::override( 'COOLPAY_API_BASE' ) ?? self::DEFAULT_API_BASE );
 	}
 
 	/**
-	 * Origin of the popup script: the COOLPAY_JS_BASE constant for local testing, otherwise production.
+	 * Origin of the popup script: the COOLPAY_JS_BASE constant (local testing), otherwise production.
 	 *
 	 * @return string
 	 */
 	public static function js_base() {
-		return untrailingslashit( defined( 'COOLPAY_JS_BASE' ) && is_string( COOLPAY_JS_BASE ) && '' !== COOLPAY_JS_BASE ? COOLPAY_JS_BASE : self::DEFAULT_JS_BASE );
+		return untrailingslashit( self::override( 'COOLPAY_JS_BASE' ) ?? self::DEFAULT_JS_BASE );
+	}
+
+	/**
+	 * A message when COOLPAY_API_BASE or COOLPAY_JS_BASE is not an https URL (plain http only for loopback hosts).
+	 * CoolPay is then not used at all, rather than sending keys or customers to an unsafe address.
+	 *
+	 * @return string '' when both are fine.
+	 */
+	public static function base_url_error() {
+		foreach ( array( 'COOLPAY_API_BASE', 'COOLPAY_JS_BASE' ) as $constant ) {
+			$value = self::override( $constant );
+			if ( null !== $value && ! self::is_allowed_base_url( $value ) ) {
+				return sprintf(
+					/* translators: %s: name of a wp-config.php constant. */
+					__( '%s in wp-config.php must be an https address (plain http only for localhost). CoolPay is turned off until it is fixed.', 'coolpay-for-woocommerce' ),
+					$constant
+				);
+			}
+		}
+		return '';
+	}
+
+	/**
+	 * Whether a CoolPay base URL is acceptable: https, or http on a loopback host; no query or fragment.
+	 *
+	 * @param string $url URL.
+	 * @return bool
+	 */
+	public static function is_allowed_base_url( $url ) {
+		$parts = wp_parse_url( (string) $url );
+		if ( ! is_array( $parts ) || empty( $parts['scheme'] ) || empty( $parts['host'] ) || isset( $parts['query'] ) || isset( $parts['fragment'] ) || isset( $parts['user'] ) ) {
+			return false;
+		}
+		$scheme = strtolower( $parts['scheme'] );
+		if ( 'https' === $scheme ) {
+			return true;
+		}
+		return 'http' === $scheme && in_array( strtolower( $parts['host'] ), self::LOOPBACK_HOSTS, true );
+	}
+
+	/**
+	 * The value of an address constant, or null when it is not set.
+	 *
+	 * @param string $constant Constant name.
+	 * @return string|null
+	 */
+	private static function override( $constant ) {
+		if ( ! defined( $constant ) ) {
+			return null;
+		}
+		$value = constant( $constant );
+		return is_string( $value ) && '' !== trim( $value ) ? trim( $value ) : null;
 	}
 
 	/**

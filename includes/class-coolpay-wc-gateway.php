@@ -41,46 +41,70 @@ class CoolPay_WC_Gateway extends WC_Payment_Gateway {
 	 */
 	public function init_form_fields() {
 		$this->form_fields = array(
-			'enabled'             => array(
+			'enabled'              => array(
 				'title'   => __( 'Enable/Disable', 'coolpay-for-woocommerce' ),
 				'type'    => 'checkbox',
 				'label'   => __( 'Enable CoolPay', 'coolpay-for-woocommerce' ),
 				'default' => 'no',
 			),
-			'title'               => array(
+			'title'                => array(
 				'title'       => __( 'Title', 'coolpay-for-woocommerce' ),
 				'type'        => 'safe_text',
 				'description' => __( 'The payment method name the customer sees at checkout.', 'coolpay-for-woocommerce' ),
 				'default'     => __( 'Pay with CoolPay', 'coolpay-for-woocommerce' ),
 				'desc_tip'    => true,
 			),
-			'description'         => array(
+			'description'          => array(
 				'title'       => __( 'Description', 'coolpay-for-woocommerce' ),
 				'type'        => 'textarea',
 				'description' => __( 'The text under the payment method name at checkout.', 'coolpay-for-woocommerce' ),
 				'default'     => __( 'QRIS and Virtual Account', 'coolpay-for-woocommerce' ),
 				'desc_tip'    => true,
 			),
-			'api_section'         => array(
-				'title'       => __( 'API keys', 'coolpay-for-woocommerce' ),
+			'api_section'          => array(
+				'title'       => __( 'CoolPay account', 'coolpay-for-woocommerce' ),
 				'type'        => 'title',
-				'description' => __( 'Copy both keys from the CoolPay dashboard, menu Integration. Test keys (cp_test_) make test payments only; live keys (cp_live_) take real money.', 'coolpay-for-woocommerce' ),
+				'description' => __( 'Copy the keys from the CoolPay dashboard, menu Integration. Fill the test pair, the live pair, or both. Test and live callbacks arrive at the same callback URL, so save the callback secret of every mode you have used: a callback that cannot be checked is refused, and CoolPay holds the next callbacks until it is accepted.', 'coolpay-for-woocommerce' ),
 			),
-			'secret_key'          => array(
-				'title'       => __( 'Secret key', 'coolpay-for-woocommerce' ),
+			'mode'                 => array(
+				'title'       => __( 'Mode', 'coolpay-for-woocommerce' ),
+				'type'        => 'select',
+				'description' => __( 'Test mode makes test payments only. Live takes real money. Orders are created with the keys of this mode, and only callbacks of this mode can mark an order paid.', 'coolpay-for-woocommerce' ),
+				'default'     => 'sandbox',
+				'options'     => array(
+					'sandbox' => __( 'Test mode', 'coolpay-for-woocommerce' ),
+					'live'    => __( 'Live', 'coolpay-for-woocommerce' ),
+				),
+			),
+			'test_secret_key'      => array(
+				'title'       => __( 'Test secret key', 'coolpay-for-woocommerce' ),
 				'type'        => 'coolpay_secret',
-				'description' => __( 'Starts with cp_test_sk_ (test) or cp_live_sk_ (live). Keep it secret: it is only used on this server.', 'coolpay-for-woocommerce' ),
+				'description' => __( 'Starts with cp_test_sk_. Keep it secret: it is only used on this server.', 'coolpay-for-woocommerce' ),
 				'placeholder' => 'cp_test_sk_...',
-				'pattern'     => CoolPay_WC_Settings::SECRET_KEY_PATTERN,
+				'pattern'     => '/^cp_test_sk_[A-Za-z0-9_-]{16,256}$/',
 			),
-			'callback_secret'     => array(
-				'title'       => __( 'Callback secret', 'coolpay-for-woocommerce' ),
+			'test_callback_secret' => array(
+				'title'       => __( 'Test callback secret', 'coolpay-for-woocommerce' ),
 				'type'        => 'coolpay_secret',
-				'description' => __( 'Starts with cp_test_whsec_ or cp_live_whsec_. Used to check that a payment status really comes from CoolPay.', 'coolpay-for-woocommerce' ),
+				'description' => __( 'Starts with cp_test_whsec_. Used to check that a test payment status really comes from CoolPay.', 'coolpay-for-woocommerce' ),
 				'placeholder' => 'cp_test_whsec_...',
-				'pattern'     => CoolPay_WC_Settings::CALLBACK_SECRET_PATTERN,
+				'pattern'     => '/^cp_test_whsec_[A-Za-z0-9_-]{8,256}$/',
 			),
-			'merchant_code'       => array(
+			'live_secret_key'      => array(
+				'title'       => __( 'Live secret key', 'coolpay-for-woocommerce' ),
+				'type'        => 'coolpay_secret',
+				'description' => __( 'Starts with cp_live_sk_. Keep it secret: it is only used on this server.', 'coolpay-for-woocommerce' ),
+				'placeholder' => 'cp_live_sk_...',
+				'pattern'     => '/^cp_live_sk_[A-Za-z0-9_-]{16,256}$/',
+			),
+			'live_callback_secret' => array(
+				'title'       => __( 'Live callback secret', 'coolpay-for-woocommerce' ),
+				'type'        => 'coolpay_secret',
+				'description' => __( 'Starts with cp_live_whsec_. Used to check that a live payment status really comes from CoolPay.', 'coolpay-for-woocommerce' ),
+				'placeholder' => 'cp_live_whsec_...',
+				'pattern'     => '/^cp_live_whsec_[A-Za-z0-9_-]{8,256}$/',
+			),
+			'merchant_code'        => array(
 				'title'       => __( 'Merchant code (optional)', 'coolpay-for-woocommerce' ),
 				'type'        => 'safe_text',
 				'description' => __( 'Your merchant code in the CoolPay dashboard, for example MRC-1234567. When filled, callbacks for another merchant code are ignored.', 'coolpay-for-woocommerce' ),
@@ -88,19 +112,19 @@ class CoolPay_WC_Gateway extends WC_Payment_Gateway {
 				'placeholder' => 'MRC-',
 				'desc_tip'    => true,
 			),
-			'callback_url'        => array(
+			'callback_url'         => array(
 				'title' => __( 'Callback URL', 'coolpay-for-woocommerce' ),
 				'type'  => 'coolpay_callback_url',
 			),
-			'test_connection'     => array(
+			'test_connection'      => array(
 				'title' => __( 'Connection', 'coolpay-for-woocommerce' ),
 				'type'  => 'coolpay_test_connection',
 			),
-			'payment_section'     => array(
+			'payment_section'      => array(
 				'title' => __( 'Payment', 'coolpay-for-woocommerce' ),
 				'type'  => 'title',
 			),
-			'methods'             => array(
+			'methods'              => array(
 				'title'             => __( 'Payment methods', 'coolpay-for-woocommerce' ),
 				'type'              => 'multiselect',
 				'class'             => 'wc-enhanced-select',
@@ -113,7 +137,7 @@ class CoolPay_WC_Gateway extends WC_Payment_Gateway {
 					'data-placeholder' => __( 'All active methods', 'coolpay-for-woocommerce' ),
 				),
 			),
-			'session_lifetime'    => array(
+			'session_lifetime'     => array(
 				'title'       => __( 'Time to pay', 'coolpay-for-woocommerce' ),
 				'type'        => 'select',
 				'description' => __( 'How long the customer can pay after placing the order. The order stays pending until then and is cancelled when the time runs out.', 'coolpay-for-woocommerce' ),
@@ -127,18 +151,18 @@ class CoolPay_WC_Gateway extends WC_Payment_Gateway {
 				),
 				'desc_tip'    => true,
 			),
-			'merchant_ref_prefix' => array(
+			'merchant_ref_prefix'  => array(
 				'title'       => __( 'Order reference prefix', 'coolpay-for-woocommerce' ),
 				'type'        => 'safe_text',
 				'description' => __( 'Put before the order ID in the CoolPay reference (merchant_ref), for example WC-123. Letters, digits, -, _, / and . only, at most 20 characters.', 'coolpay-for-woocommerce' ),
 				'default'     => 'WC-',
 				'desc_tip'    => true,
 			),
-			'advanced_section'    => array(
+			'advanced_section'     => array(
 				'title' => __( 'Troubleshooting', 'coolpay-for-woocommerce' ),
 				'type'  => 'title',
 			),
-			'debug'               => array(
+			'debug'                => array(
 				'title'       => __( 'Debug log', 'coolpay-for-woocommerce' ),
 				'type'        => 'checkbox',
 				'label'       => __( 'Write a detailed log', 'coolpay-for-woocommerce' ),
@@ -385,6 +409,7 @@ class CoolPay_WC_Gateway extends WC_Payment_Gateway {
 								'<code>' . esc_html( CoolPay_WC_Settings::mask( $saved ) ) . '</code>'
 							);
 							?>
+							<label class="coolpay-wc-clear-secret"><input type="checkbox" name="<?php echo esc_attr( $field_key . '_clear' ); ?>" value="1" /> <?php esc_html_e( 'Delete', 'coolpay-for-woocommerce' ); ?></label>
 						</p>
 					<?php endif; ?>
 					<?php echo $this->get_description_html( $data ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped by WooCommerce. ?>
@@ -396,7 +421,8 @@ class CoolPay_WC_Gateway extends WC_Payment_Gateway {
 	}
 
 	/**
-	 * Validates a secret field: empty keeps the saved value; a value in the wrong format is refused.
+	 * Validates a secret field: empty keeps the saved value unless "Delete" is ticked; a value in the wrong format
+	 * (or of the other mode) is refused.
 	 *
 	 * @param string $key   Field key.
 	 * @param mixed  $value Posted value.
@@ -405,6 +431,10 @@ class CoolPay_WC_Gateway extends WC_Payment_Gateway {
 	public function validate_coolpay_secret_field( $key, $value ) {
 		$value = trim( wp_unslash( (string) $value ) );
 		$saved = (string) $this->get_option( $key );
+		// WooCommerce checked the settings nonce and the manage_woocommerce capability before saving.
+		if ( '' === $value && ! empty( $_POST[ $this->get_field_key( $key ) . '_clear' ] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing
+			return '';
+		}
 		if ( '' === $value ) {
 			return $saved;
 		}
@@ -463,7 +493,7 @@ class CoolPay_WC_Gateway extends WC_Payment_Gateway {
 				<fieldset>
 					<input class="input-text regular-input coolpay-wc-callback-url" type="text" id="<?php echo esc_attr( $field_key ); ?>" value="<?php echo esc_attr( CoolPay_WC_Settings::callback_url() ); ?>" readonly="readonly" />
 					<button type="button" class="button coolpay-wc-copy" data-target="<?php echo esc_attr( $field_key ); ?>"><?php esc_html_e( 'Copy', 'coolpay-for-woocommerce' ); ?></button>
-					<p class="description"><?php esc_html_e( 'Set this URL as the callback URL in the CoolPay dashboard, menu Integration. CoolPay sends every payment status to this address; without it, orders are only updated by the check that runs every 10 minutes.', 'coolpay-for-woocommerce' ); ?></p>
+					<p class="description"><?php esc_html_e( 'Set this URL as the callback URL in the CoolPay dashboard, menu Integration, for test and live. CoolPay sends every payment status to this address; without it, orders are only updated by the check that runs every 10 minutes.', 'coolpay-for-woocommerce' ); ?></p>
 				</fieldset>
 			</td>
 		</tr>
@@ -486,7 +516,7 @@ class CoolPay_WC_Gateway extends WC_Payment_Gateway {
 			<td class="forminp">
 				<button type="button" class="button button-secondary" id="coolpay-wc-test-connection"><?php esc_html_e( 'Test connection', 'coolpay-for-woocommerce' ); ?></button>
 				<span class="coolpay-wc-test-result" id="coolpay-wc-test-result" role="status" aria-live="polite"></span>
-				<p class="description"><?php esc_html_e( 'Uses the secret key typed above, or the saved key when the field is empty.', 'coolpay-for-woocommerce' ); ?></p>
+				<p class="description"><?php esc_html_e( 'Checks the secret key of the selected mode: the key typed above, or the saved key when the field is empty.', 'coolpay-for-woocommerce' ); ?></p>
 			</td>
 		</tr>
 		<?php
@@ -523,8 +553,7 @@ class CoolPay_WC_Gateway extends WC_Payment_Gateway {
 	private function method_options() {
 		$options = array();
 		if ( CoolPay_WC_Settings::is_configured() ) {
-			$transient = 'coolpay_wc_methods_' . substr( hash( 'sha256', CoolPay_WC_Settings::api_base() . '|' . CoolPay_WC_Settings::secret_key() ), 0, 16 );
-			$cached    = get_transient( $transient );
+			$cached = get_transient( CoolPay_WC_Api::methods_transient() );
 			if ( is_array( $cached ) ) {
 				foreach ( $cached as $method ) {
 					$options[ $method['code'] ] = $method['name'];

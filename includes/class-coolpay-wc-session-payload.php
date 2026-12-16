@@ -29,6 +29,9 @@ final class CoolPay_WC_Session_Payload {
 	/** Longest session lifetime the API accepts, seconds. */
 	const MAX_LIFETIME = 86400;
 
+	/** A stored session is reused only with at least this many seconds left (QRIS needs 15 minutes). */
+	const REUSE_MARGIN = 1200;
+
 	/** The email pattern of the API (`customer.email`). */
 	const EMAIL_PATTERN = "/^(?:[A-Za-z0-9_'+\\-]+\\.)*[A-Za-z0-9_'+\\-]*[A-Za-z0-9_+-]@(?:[A-Za-z0-9][A-Za-z0-9\\-]*\\.)+[A-Za-z]{2,}$/";
 
@@ -39,9 +42,9 @@ final class CoolPay_WC_Session_Payload {
 	 *                      strings), `lines` (list of `name`, `qty`, `subtotal`, `subtotal_tax`, optional `image_url`),
 	 *                      `billing` (`first_name`, `last_name`, `email`, `phone`).
 	 * @param array $config `prefix` (merchant_ref prefix), `methods` (list of method codes, empty for all),
-	 *                      `lifetime` (seconds), `site_url`, `fallback_name` (summary line name), `attempt` (int, from 1).
+	 *                      `lifetime` (seconds), `fallback_name` (summary line name), `attempt` (int, from 1).
 	 * @return array `payload` (the request body), `idempotency_key`, `amount` (int rupiah), `merchant_ref`,
-	 *               `payload_hash` (sha256 of the body).
+	 *               `payload_hash` (sha256 of the body), `attempt`.
 	 * @throws InvalidArgumentException When the total is outside the CoolPay limits.
 	 */
 	public static function build( array $order, array $config ) {
@@ -100,24 +103,56 @@ final class CoolPay_WC_Session_Payload {
 			'amount'          => $amount,
 			'merchant_ref'    => $merchant_ref,
 			'payload_hash'    => $payload_hash,
-			'idempotency_key' => self::idempotency_key( (string) ( $config['site_url'] ?? '' ), (int) $order['id'], $amount, $payload_hash, $attempt ),
+			'attempt'         => $attempt,
+			'idempotency_key' => self::idempotency_key( $merchant_ref, $amount, $attempt ),
 		);
 	}
 
 	/**
-	 * The Idempotency-Key of a session: stable for the same site, order, amount, body, and attempt, so a
-	 * double click or a retry gets the same session, and a new attempt (after the previous session ended)
-	 * gets a new one.
+	 * The Idempotency-Key of a session: `<merchant_ref>-<amount>-<attempt>`, for example `WC-45-60000-2`.
 	 *
-	 * @param string $site_url     Site URL.
-	 * @param int    $order_id     Order ID.
+	 * CoolPay replays the answer of a key for 24 hours, even when that session has expired since, and refuses the
+	 * key with another body. So the key is never the order and amount alone: each new session of an order gets the
+	 * next attempt number, and a double click or a retry of the same attempt gets the same session.
+	 *
+	 * @param string $merchant_ref merchant_ref of the order (prefix and order ID).
 	 * @param int    $amount       Amount in rupiah.
-	 * @param string $payload_hash sha256 of the request body (covers the items).
 	 * @param int    $attempt      Attempt number, from 1.
 	 * @return string
 	 */
-	public static function idempotency_key( $site_url, $order_id, $amount, $payload_hash, $attempt ) {
-		return 'wc-' . hash( 'sha256', implode( '|', array( rtrim( (string) $site_url, '/' ), (string) $order_id, (string) $amount, $payload_hash, (string) $attempt ) ) );
+	public static function idempotency_key( $merchant_ref, $amount, $attempt ) {
+		return sprintf( '%s-%d-%d', (string) $merchant_ref, (int) $amount, max( 1, (int) $attempt ) );
+	}
+
+	/**
+	 * Whether the session stored with an order can be shown again instead of creating a new one: the same amount,
+	 * the same order content, the same mode, and at least REUSE_MARGIN seconds left.
+	 *
+	 * @param array|null $stored `amount`, `hash`, `mode`, `expires_at` (Unix time) of the stored session, or null.
+	 * @param array      $built  The request built for the order now (`amount`, `payload_hash`).
+	 * @param string     $mode   The active mode.
+	 * @param int        $now    Unix time.
+	 * @return bool
+	 */
+	public static function can_reuse( $stored, array $built, $mode, $now ) {
+		return is_array( $stored )
+			&& (int) ( $stored['amount'] ?? 0 ) === (int) $built['amount']
+			&& (string) ( $stored['hash'] ?? '' ) === (string) $built['payload_hash']
+			&& (string) ( $stored['mode'] ?? '' ) === (string) $mode
+			&& (int) ( $stored['expires_at'] ?? 0 ) - (int) $now >= self::REUSE_MARGIN;
+	}
+
+	/**
+	 * The attempt number of the next session to create: the saved counter (from 1) while the order has no session,
+	 * one more than the saved counter when its stored session cannot be reused.
+	 *
+	 * @param array|null $stored  The stored session, or null.
+	 * @param int        $counter The saved attempt counter (0 when none).
+	 * @return int
+	 */
+	public static function next_attempt( $stored, $counter ) {
+		$counter = max( 1, (int) $counter );
+		return null === $stored ? $counter : $counter + 1;
 	}
 
 	/**

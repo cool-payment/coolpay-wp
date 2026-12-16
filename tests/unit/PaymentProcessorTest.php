@@ -15,6 +15,8 @@ final class PaymentProcessorTest extends TestCase {
 
 	const SECRET = 'cp_test_whsec_unit_test_secret_value';
 
+	const LIVE_SECRET = 'cp_live_whsec_unit_test_live_secret';
+
 	/**
 	 * Store.
 	 *
@@ -47,15 +49,51 @@ final class PaymentProcessorTest extends TestCase {
 		$this->store     = new FakeStore();
 		$this->logger    = new FakeLogger();
 		$this->order     = $this->store->add( new FakeOrder( 21, 60000 ), 'WC-21' );
-		$this->processor = new CoolPay_WC_Payment_Processor(
+		$this->processor = $this->processor( 'sandbox' );
+	}
+
+	/**
+	 * A processor with both callback secrets saved.
+	 *
+	 * @param string $mode    Active mode.
+	 * @param array  $secrets Callback secrets by mode.
+	 * @return CoolPay_WC_Payment_Processor
+	 */
+	private function processor( $mode, array $secrets = array(
+		'sandbox' => self::SECRET,
+		'live'    => self::LIVE_SECRET,
+	) ) {
+		return new CoolPay_WC_Payment_Processor(
 			$this->store,
 			$this->logger,
 			array(
-				'callback_secret' => self::SECRET,
-				'mode'            => 'sandbox',
-				'merchant_code'   => 'MRC-7606899',
+				'callback_secrets' => $secrets,
+				'mode'             => $mode,
+				'merchant_code'    => 'MRC-7606899',
 			)
 		);
+	}
+
+	/**
+	 * Asserts that a callback answer is 200 ignored with a reason and that the order was not even looked up.
+	 *
+	 * @param array  $result Handler answer.
+	 * @param string $reason Reason.
+	 */
+	private function assertIgnoredWithoutTouchingTheOrder( array $result, $reason ) {
+		$this->assertSame( 200, $result['status'] );
+		$this->assertSame(
+			array(
+				'result' => 'ignored',
+				'reason' => $reason,
+			),
+			$result['body']
+		);
+		$this->assertSame( array(), $this->store->calls, 'no lookup, lock, or load' );
+		$this->assertSame( array(), $this->order->applied );
+		$this->assertSame( array(), $this->order->notes );
+		$this->assertFalse( $this->order->state['paid'] );
+		$this->assertSame( 'pending', $this->order->state['status'] );
 	}
 
 	/**
@@ -122,9 +160,9 @@ final class PaymentProcessorTest extends TestCase {
 		$this->assertSame( 401, $this->processor->handle_callback( 'POST', $forged, Webhook::computeSignature( $body, self::SECRET ) )['status'] );
 	}
 
-	public function test_malformed_body_with_a_valid_signature_is_400(): void {
-		$this->assertSame( 400, $this->send( 'not json' )['status'] );
-		$this->assertSame( 400, $this->send( '{"event":"payment.succeeded"}' )['status'] );
+	public function test_malformed_body_with_a_valid_signature_is_ignored_so_it_does_not_hold_the_queue(): void {
+		$this->assertIgnoredWithoutTouchingTheOrder( $this->send( 'not json' ), 'malformed_body' );
+		$this->assertIgnoredWithoutTouchingTheOrder( $this->send( '{"event":"payment.succeeded"}' ), 'malformed_body' );
 	}
 
 	public function test_get_is_405(): void {
@@ -263,9 +301,83 @@ final class PaymentProcessorTest extends TestCase {
 		$this->assertSame( array(), $this->order->applied );
 	}
 
-	public function test_callback_with_another_mode_is_ignored(): void {
-		$result = $this->send( $this->body( 'PAID', 'TEST-0007', array( 'sandbox' => false ) ) );
-		$this->assertSame( 'mode_mismatch', $result['body']['reason'] );
+	public function test_sandbox_flag_that_disagrees_with_the_verifying_secret_is_ignored(): void {
+		// Signed with the test secret but claims to be live.
+		$this->assertIgnoredWithoutTouchingTheOrder( $this->send( $this->body( 'PAID', 'TEST-0007', array( 'sandbox' => false ) ) ), 'mode_mismatch' );
+
+		// Signed with the live secret but claims to be a test payment.
+		$body = $this->body( 'PAID', 'LIVE-0001', array( 'sandbox' => true ) );
+		$this->assertIgnoredWithoutTouchingTheOrder( $this->processor( 'live' )->handle_callback( 'POST', $body, Webhook::computeSignature( $body, self::LIVE_SECRET ) ), 'mode_mismatch' );
+
+		// No sandbox flag, or not a boolean.
+		$this->assertIgnoredWithoutTouchingTheOrder( $this->send( $this->body( 'PAID', 'TEST-0007', array( 'sandbox' => null ) ) ), 'mode_mismatch' );
+		$this->assertIgnoredWithoutTouchingTheOrder( $this->send( $this->body( 'PAID', 'TEST-0007', array( 'sandbox' => 'true' ) ) ), 'mode_mismatch' );
+	}
+
+	public function test_test_callback_never_pays_an_order_of_a_live_store(): void {
+		$live = $this->processor( 'live' );
+		$body = $this->body( 'PAID' );
+
+		$this->assertIgnoredWithoutTouchingTheOrder( $live->handle_callback( 'POST', $body, Webhook::computeSignature( $body, self::SECRET ) ), 'inactive_mode' );
+	}
+
+	public function test_live_callback_is_ignored_while_the_store_is_in_test_mode(): void {
+		$body = $this->body( 'PAID', 'LIVE-0001', array( 'sandbox' => false ) );
+
+		$this->assertIgnoredWithoutTouchingTheOrder( $this->processor->handle_callback( 'POST', $body, Webhook::computeSignature( $body, self::LIVE_SECRET ) ), 'inactive_mode' );
+	}
+
+	public function test_live_callback_verified_by_the_live_secret_pays_an_order_of_a_live_store(): void {
+		$this->order->state['mode'] = 'live';
+		$body                       = $this->body( 'PAID', 'LIVE-0001', array( 'sandbox' => false ) );
+		$result                     = $this->processor( 'live' )->handle_callback( 'POST', $body, Webhook::computeSignature( $body, self::LIVE_SECRET ) );
+
+		$this->assertSame( 200, $result['status'] );
+		$this->assertSame( 'complete', $result['body']['result'] );
+		$this->assertTrue( $this->order->state['paid'] );
+	}
+
+	public function test_each_saved_secret_is_tried_and_none_verifying_is_401(): void {
+		$body = $this->body( 'PAID' );
+
+		// Only the live secret saved: a test callback cannot be verified.
+		$result = $this->processor( 'live', array( 'live' => self::LIVE_SECRET ) )->handle_callback( 'POST', $body, Webhook::computeSignature( $body, self::SECRET ) );
+		$this->assertSame( 401, $result['status'] );
+
+		// Signed with a secret that is not saved.
+		$this->assertSame( 401, $this->processor->handle_callback( 'POST', $body, Webhook::computeSignature( $body, 'cp_test_whsec_some_other_secret' ) )['status'] );
+
+		// No secret saved at all.
+		$this->assertSame( 401, $this->processor( 'sandbox', array() )->handle_callback( 'POST', $body, Webhook::computeSignature( $body, self::SECRET ) )['status'] );
+
+		// An empty secret is never used to verify.
+		$this->assertSame( 401, $this->processor( 'sandbox', array( 'sandbox' => '' ) )->handle_callback( 'POST', $body, Webhook::computeSignature( $body, '' ) )['status'] );
+		$this->assertSame( array(), $this->store->calls );
+	}
+
+	public function test_test_callback_is_verified_when_only_the_live_secret_comes_first(): void {
+		$processor = $this->processor(
+			'sandbox',
+			array(
+				'live'    => self::LIVE_SECRET,
+				'sandbox' => self::SECRET,
+			)
+		);
+		$body      = $this->body( 'PAID' );
+		$result    = $processor->handle_callback( 'POST', $body, Webhook::computeSignature( $body, self::SECRET ) );
+
+		$this->assertSame( 'complete', $result['body']['result'] );
+	}
+
+	public function test_callback_for_another_merchant_is_ignored_before_the_order_is_read(): void {
+		$this->assertIgnoredWithoutTouchingTheOrder( $this->send( $this->body( 'PAID', 'TEST-0007', array( 'merchant_code' => 'MRC-0000001' ) ) ), 'merchant_mismatch' );
+	}
+
+	public function test_database_error_answers_500_so_coolpay_retries(): void {
+		$this->store->throw_on_find = new RuntimeException( 'MySQL server has gone away' );
+		$result                     = $this->send( $this->body( 'PAID' ) );
+
+		$this->assertSame( 500, $result['status'] );
 		$this->assertFalse( $this->order->state['paid'] );
 	}
 

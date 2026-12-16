@@ -151,6 +151,27 @@ final class PaymentStateTest extends TestCase {
 		$this->assertDecision( 'ignore', 'mode_mismatch', CoolPay_WC_Payment_State::decide( $this->order(), $this->event( 'PAID' ), $live ) );
 		$this->assertDecision( 'ignore', 'mode_mismatch', CoolPay_WC_Payment_State::decide( $this->order( array( 'mode' => 'live' ) ), $this->event( 'PAID' ), self::CONFIG ) );
 		$this->assertDecision( 'ignore', 'mode_mismatch', CoolPay_WC_Payment_State::decide( $this->order(), $this->event( 'PAID', 'TEST-0007', array( 'sandbox' => null ) ), self::CONFIG ) );
+		$this->assertDecision( 'ignore', 'mode_mismatch', CoolPay_WC_Payment_State::decide( $this->order(), $this->event( 'PAID', 'TEST-0007', array( 'sandbox' => 1 ) ), self::CONFIG ) );
+	}
+
+	public function test_paid_only_when_event_mode_equals_the_active_mode_and_the_order_mode(): void {
+		$live = array(
+			'mode'          => 'live',
+			'merchant_code' => '',
+		);
+		// A test payment never pays an order while the store is live, whatever the order's mode.
+		foreach ( array( 'sandbox', 'live', null ) as $order_mode ) {
+			$decision = CoolPay_WC_Payment_State::decide( $this->order( array( 'mode' => $order_mode ) ), $this->event( 'PAID', 'TEST-0007', array( 'mode' => 'sandbox' ) ), $live );
+			$this->assertDecision( 'ignore', 'mode_mismatch', $decision );
+		}
+		// The verifying secret's mode must agree with the sandbox flag.
+		$this->assertDecision( 'ignore', 'mode_mismatch', CoolPay_WC_Payment_State::decide( $this->order(), $this->event( 'PAID', 'TEST-0007', array( 'mode' => 'live' ) ), self::CONFIG ) );
+		// No active mode configured: nothing is paid.
+		$this->assertDecision( 'ignore', 'mode_mismatch', CoolPay_WC_Payment_State::decide( $this->order(), $this->event( 'PAID' ), array( 'merchant_code' => '' ) ) );
+		// Live event, live store, live order.
+		$this->assertDecision( 'complete', 'paid', CoolPay_WC_Payment_State::decide( $this->order( array( 'mode' => 'live' ) ), $this->event( 'PAID', 'LIVE-0001', array( 'sandbox' => false, 'mode' => 'live' ) ), $live ) );
+		// Test event, test store, test order.
+		$this->assertDecision( 'complete', 'paid', CoolPay_WC_Payment_State::decide( $this->order(), $this->event( 'PAID', 'TEST-0007', array( 'mode' => 'sandbox' ) ), self::CONFIG ) );
 	}
 
 	public function test_merchant_code_must_match_when_configured(): void {

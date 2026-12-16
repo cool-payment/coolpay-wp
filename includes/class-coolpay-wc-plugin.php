@@ -127,9 +127,9 @@ final class CoolPay_WC_Plugin {
 			$this->store(),
 			$this->logger(),
 			array(
-				'callback_secret' => CoolPay_WC_Settings::callback_secret(),
-				'mode'            => CoolPay_WC_Settings::mode(),
-				'merchant_code'   => CoolPay_WC_Settings::merchant_code(),
+				'callback_secrets' => CoolPay_WC_Settings::callback_secrets(),
+				'mode'             => CoolPay_WC_Settings::mode(),
+				'merchant_code'    => CoolPay_WC_Settings::merchant_code(),
 			)
 		);
 	}

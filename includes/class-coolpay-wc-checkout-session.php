@@ -12,16 +12,10 @@ use CoolPay\Exception\CoolPayException;
 use CoolPay\Exception\ValidationException;
 
 /**
- * One open checkout session per order and amount: reused while it has enough time left, replaced by a new attempt
- * when it ended, is about to end, or the order changed.
+ * One open checkout session per order: reused while it has at least 20 minutes left, replaced by a new attempt
+ * (with a new Idempotency-Key) when it ended, is about to end, the order changed, or the mode changed.
  */
 final class CoolPay_WC_Checkout_Session {
-
-	/**
-	 * A stored session is reused only with at least this many seconds left (QRIS needs 15 minutes), or half the
-	 * configured lifetime when that is shorter.
-	 */
-	const REUSE_MARGIN = 960;
 
 	/**
 	 * The open session of an order, created when needed.
@@ -37,20 +31,15 @@ final class CoolPay_WC_Checkout_Session {
 		}
 
 		$stored  = self::stored( $order );
-		$attempt = max( 1, (int) $order->get_meta( CoolPay_WC_Order_Adapter::META_SESSION_ATTEMPT ) );
-		$built   = self::build( $order, $attempt, $logger );
+		$counter = (int) $order->get_meta( CoolPay_WC_Order_Adapter::META_SESSION_ATTEMPT );
+		$built   = self::build( $order, max( 1, $counter ), $logger );
+		if ( CoolPay_WC_Session_Payload::can_reuse( $stored, $built, CoolPay_WC_Settings::mode(), time() ) ) {
+			return $stored;
+		}
 
-		if ( null !== $stored ) {
-			$margin = min( self::REUSE_MARGIN, intdiv( CoolPay_WC_Settings::lifetime(), 2 ) );
-			$fresh  = $built['amount'] === $stored['amount']
-				&& $built['payload_hash'] === $stored['hash']
-				&& $stored['expires_at'] - time() >= $margin
-				&& CoolPay_WC_Settings::mode() === $stored['mode'];
-			if ( $fresh ) {
-				return $stored;
-			}
-			$built = self::build( $order, $attempt + 1, $logger );
-			++$attempt;
+		$attempt = CoolPay_WC_Session_Payload::next_attempt( $stored, $counter );
+		if ( $attempt !== $built['attempt'] ) {
+			$built = self::build( $order, $attempt, $logger );
 		}
 
 		$session = self::create( $built, $logger );
@@ -75,7 +64,7 @@ final class CoolPay_WC_Checkout_Session {
 			)
 		);
 
-		$logger->log( 'info', sprintf( 'Order %d: checkout session %s created (attempt %d).', $order->get_id(), (string) $session['id'], $attempt ) );
+		$logger->log( 'info', sprintf( 'Order %d: checkout session %s created (attempt %d, Idempotency-Key %s).', $order->get_id(), (string) $session['id'], $attempt, $built['idempotency_key'] ) );
 
 		return self::stored( $order );
 	}
@@ -162,7 +151,6 @@ final class CoolPay_WC_Checkout_Session {
 					'prefix'        => CoolPay_WC_Settings::prefix(),
 					'methods'       => CoolPay_WC_Settings::methods(),
 					'lifetime'      => CoolPay_WC_Settings::lifetime(),
-					'site_url'      => home_url(),
 					/* translators: %s: order number. */
 					'fallback_name' => sprintf( __( 'Order #%s', 'coolpay-for-woocommerce' ), $order->get_order_number() ),
 					'attempt'       => $attempt,

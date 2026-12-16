@@ -1,5 +1,5 @@
 /**
- * CoolPay settings page: "Test connection" and copying the callback URL.
+ * CoolPay settings page: "Test connection" (for the mode selected in the form) and copying the callback URL.
  */
 ( function () {
 	'use strict';
@@ -14,10 +14,13 @@
 	var result = document.getElementById( 'coolpay-wc-test-result' );
 	if ( button && result ) {
 		button.addEventListener( 'click', function () {
-			var keyField = document.getElementById( config.keyField );
+			var modeField = document.getElementById( config.modeField );
+			var mode = modeField && 'live' === modeField.value ? 'live' : 'sandbox';
+			var keyField = document.getElementById( ( config.keyFields || {} )[ mode ] );
 			var body = new window.FormData();
 			body.append( 'action', config.action );
 			body.append( 'nonce', config.nonce );
+			body.append( 'mode', mode );
 			body.append( 'secret_key', keyField ? keyField.value : '' );
 
 			button.disabled = true;
