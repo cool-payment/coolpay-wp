@@ -141,6 +141,8 @@ cd e2e && npm ci
 npx playwright test        # berurutan, satu worker; sekitar 12 menit karena menunggu sesi 10 menit kedaluwarsa
 ```
 
+Login ke wp-admin dan ke dashboard CoolPay dilakukan sekali di `e2e/global-setup.ts`, di luar trace tes. Sesinya disimpan di `e2e/.auth/` (mode 600, tidak masuk git), jadi tidak ada tes yang mengetik kata sandi.
+
 Yang dibutuhkan: situs di `WP_SITE_URL` (bawaan `http://localhost:8081`) dengan plugin aktif, wp-cli di `WP_CLI`, serta file rahasia `secrets/wp.env` (key merchant uji dan login dashboard) dan `secrets/wp-admin.env` (login wp-admin) di `COOLPAY_LAB_DIR`. Screenshot disimpan di `SCREENSHOT_DIR`.
 
 Untuk pengembangan, alamat API dan popup bisa diarahkan ke server lain lewat konstanta di `wp-config.php` (tidak tampil di halaman pengaturan):

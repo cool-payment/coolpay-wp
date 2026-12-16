@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { dashboardContext, payInSimulator } from '../lib/coolpay';
 import { shot } from '../lib/env';
-import { addToCart, chooseQris, expectThankYouStatus, popupShot, fillClassicCheckout, popupFrame, waitForMethods } from '../lib/shop';
+import { addToCart, chooseQris, expectThankYouStatus, popupShot, fillClassicCheckout, waitForMethods, waitForPaidPopupThenThankYou } from '../lib/shop';
 import { order, orderIdFromUrl } from '../lib/wp';
 
 test('classic checkout with coupon HEMAT10 and shipping, paid with QRIS', async ({ page, browser }) => {
@@ -47,9 +47,7 @@ test('classic checkout with coupon HEMAT10 and shipping, paid with QRIS', async 
     await dashboard.close();
   }
 
-  await page.bringToFront();
-  await expect(popupFrame(page).getByText('Terima kasih, pembayaran Anda berhasil.')).toBeVisible({ timeout: 60_000 });
-  await page.waitForURL(/order-received/, { timeout: 60_000 });
+  await waitForPaidPopupThenThankYou(page);
   await expectThankYouStatus(page, 'paid');
 
   const o = order(id);

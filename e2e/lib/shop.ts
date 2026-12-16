@@ -1,5 +1,5 @@
 import { expect, type Browser, type BrowserContext, type FrameLocator, type Page, type Request } from '@playwright/test';
-import { admin, shot, SITE_URL } from './env';
+import { shot, SITE_URL, WP_ADMIN_STATE } from './env';
 
 export const CUSTOMER = {
   email: 'budi.santoso@example.com',
@@ -145,18 +145,26 @@ export async function chooseQris(page: Page, popup: FrameLocator): Promise<strin
   return content;
 }
 
-/** A browser context signed in to wp-admin. */
+/**
+ * A browser context signed in to wp-admin, from the session global-setup.ts saved. No test types the password: the
+ * WordPress login page moves the focus to the username field 200 ms after it loads, which once sent a typed password
+ * into the username field (and into the failure screenshot).
+ */
 export async function adminContext(browser: Browser): Promise<BrowserContext> {
-  const a = admin();
-  const context = await browser.newContext({ baseURL: SITE_URL, viewport: { width: 1280, height: 800 }, locale: 'id-ID', timezoneId: 'Asia/Jakarta' });
-  const page = await context.newPage();
-  await page.goto('/wp-login.php');
-  await page.locator('#user_login').fill(a.WP_ADMIN_USER);
-  await page.locator('#user_pass').fill(a.WP_ADMIN_PASSWORD);
-  await page.locator('#wp-submit').click();
-  await page.waitForURL(/wp-admin/);
-  await page.close();
-  return context;
+  return browser.newContext({ storageState: WP_ADMIN_STATE, baseURL: SITE_URL, viewport: { width: 1280, height: 800 }, locale: 'id-ID', timezoneId: 'Asia/Jakarta' });
+}
+
+/**
+ * After a payment: the popup shows "Lunas" and closes itself 5 seconds later, then the shop opens the thank-you page.
+ * Waits until either is seen (a slow dashboard step can miss the 5 seconds) and then for the thank-you page.
+ */
+export async function waitForPaidPopupThenThankYou(page: Page): Promise<void> {
+  await page.bringToFront();
+  const success = popupFrame(page).getByText('Terima kasih, pembayaran Anda berhasil.');
+  await expect
+    .poll(async () => /order-received/.test(page.url()) || (await success.isVisible().catch(() => false)), { timeout: 60_000 })
+    .toBe(true);
+  await page.waitForURL(/order-received/, { timeout: 60_000 });
 }
 
 /** The thank-you status box: waits until it shows the given status. */

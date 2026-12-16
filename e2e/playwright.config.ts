@@ -8,6 +8,7 @@ import { SITE_URL } from './lib/env';
  */
 export default defineConfig({
   testDir: './tests',
+  globalSetup: './global-setup.ts',
   fullyParallel: false,
   workers: 1,
   retries: 0,

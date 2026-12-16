@@ -19,6 +19,11 @@ export function readSecrets(name: string): Record<string, string> {
   return out;
 }
 
+/** Saved sign-ins made by global-setup.ts (git-ignored, mode 600), so no test types a password. */
+export const AUTH_DIR = path.join(__dirname, '..', '.auth');
+export const WP_ADMIN_STATE = path.join(AUTH_DIR, 'wp-admin.json');
+export const DASHBOARD_STATE = path.join(AUTH_DIR, 'coolpay-dashboard.json');
+
 export const merchant = () => readSecrets('wp.env');
 export const admin = () => readSecrets('wp-admin.env');
 

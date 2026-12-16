@@ -1,6 +1,6 @@
 import { expect, type Browser, type BrowserContext, type Page } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
-import { merchant, shot } from './env';
+import { DASHBOARD_STATE, shot } from './env';
 
 /** The CoolPay dev dashboard and its API (sign-in only works through the public dev domains). */
 export const DASHBOARD_URL = process.env.COOLPAY_DASHBOARD_URL || 'https://local.coolpay.id';
@@ -8,16 +8,12 @@ export const DASHBOARD_API = process.env.COOLPAY_DASHBOARD_API || 'https://api-l
 
 const headers = () => ({ origin: DASHBOARD_URL });
 
-/** A browser context signed in to the CoolPay dashboard as the test merchant. */
+/**
+ * A browser context signed in to the CoolPay dashboard as the test merchant, from the session global-setup.ts saved
+ * (the password is never sent from a test, so it cannot end up in a trace).
+ */
 export async function dashboardContext(browser: Browser): Promise<BrowserContext> {
-  const m = merchant();
-  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, locale: 'id-ID', timezoneId: 'Asia/Jakarta' });
-  const response = await context.request.post(`${DASHBOARD_API}/api/auth/sign-in/email`, {
-    data: { email: m.COOLPAY_DASHBOARD_EMAIL, password: m.COOLPAY_DASHBOARD_PASSWORD },
-    headers: headers(),
-  });
-  if (!response.ok()) throw new Error(`Dashboard sign-in failed: HTTP ${response.status()}`);
-  return context;
+  return browser.newContext({ storageState: DASHBOARD_STATE, viewport: { width: 1280, height: 800 }, locale: 'id-ID', timezoneId: 'Asia/Jakarta' });
 }
 
 export interface SandboxTransaction {
