@@ -346,7 +346,7 @@ final class CoolPay_WC_Payment_Processor {
 			$order->record_session( $session, $details );
 			$state = $order->get_state();
 			return array(
-				'payable' => empty( $state['paid'] ) && in_array( $state['status'] ?? '', array( 'pending', 'failed' ), true ),
+				'payable' => empty( $state['paid'] ) && '' === ( $state['unfinished_reference'] ?? '' ) && in_array( $state['status'] ?? '', array( 'pending', 'failed' ), true ),
 				'status'  => (string) ( $state['status'] ?? '' ),
 			);
 		} finally {

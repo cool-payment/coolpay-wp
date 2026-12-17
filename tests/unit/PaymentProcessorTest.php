@@ -953,4 +953,14 @@ final class PaymentProcessorTest extends TestCase {
 		$this->assertSame( 'cancel', $live->sync_sessions( 21, array( $read ) )['action'] );
 		$this->assertSame( 'cancelled', $this->order->state['status'] );
 	}
+
+	public function test_no_payment_window_for_an_order_with_a_claimed_payment(): void {
+		$this->order->fail_complete = 1;
+		$this->assertSame( 500, $this->send( $this->body( 'PAID', 'TEST-0048' ) )['status'] );
+		$this->assertSame( 'pending', $this->order->state['status'] );
+
+		// The customer already paid: a new session is recorded but never opened for payment.
+		$result = $this->processor->store_session( 21, $this->new_session( 'sess-B' ), array( 'token' => 'tok-B', 'hash' => 'h', 'merchant_ref' => 'WC-21' ) );
+		$this->assertFalse( $result['payable'] );
+	}
 }

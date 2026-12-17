@@ -44,6 +44,13 @@ final class CoolPay_WC_Checkout_Session {
 		if ( ! $order->needs_payment() ) {
 			return null;
 		}
+		if ( '' !== CoolPay_WC_Order_Adapter::unfinished_reference( $order ) ) {
+			// Paid already: only WooCommerce's payment step was not finished (a fault). Finish it now; the customer is
+			// never asked to pay again.
+			$logger->log( 'warning', sprintf( 'Order %d has a CoolPay payment that is not marked paid yet: it is finished now, no new payment session.', $order->get_id() ) );
+			CoolPay_WC_Plugin::instance()->sync_order( (int) $order->get_id(), 'status_check' );
+			return null;
+		}
 
 		$mode    = CoolPay_WC_Settings::mode();
 		$stored  = self::stored( $order );
@@ -135,7 +142,8 @@ final class CoolPay_WC_Checkout_Session {
 	 *
 	 * @param WC_Order $order      Order.
 	 * @param string   $session_id Stored session ID.
-	 * @return bool Whether the order no longer awaits payment now (paid, or on hold for review).
+	 * @return bool Whether the order no longer awaits payment now (paid, on hold for review, or read as paid while
+	 *              recording it failed: then no new session either, the next check finishes it).
 	 */
 	private static function paid_meanwhile( WC_Order $order, $session_id ) {
 		$plugin = CoolPay_WC_Plugin::instance();
@@ -143,7 +151,13 @@ final class CoolPay_WC_Checkout_Session {
 		if ( ! is_array( $read ) || 'completed' !== ( $read['status'] ?? '' ) ) {
 			return false;
 		}
-		$plugin->processor()->sync_sessions( (int) $order->get_id(), array( $read ), 'status_check' );
+		try {
+			$plugin->processor()->sync_sessions( (int) $order->get_id(), array( $read ), 'status_check' );
+		} catch ( Throwable $e ) {
+			// CoolPay says paid: never open another payment window. The next check records it.
+			$plugin->logger()->log( 'error', sprintf( 'Order %d: session %s is paid, but recording it failed; it is checked again later: %s', (int) $order->get_id(), $session_id, $e->getMessage() ) );
+			return true;
+		}
 		$fresh = CoolPay_WC_Order_Store::fresh_order( $order->get_id() );
 		return $fresh instanceof WC_Order && ! $fresh->needs_payment();
 	}
