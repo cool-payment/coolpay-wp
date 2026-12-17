@@ -6,13 +6,16 @@
 #
 # Environment:
 #   PHP            PHP binary (default: php on PATH, or the plugin lab binary)
-#   COMPOSER       Composer command (default: composer on PATH, or the plugin lab composer.phar)
+#   COMPOSER_CMD   Composer command (default: composer on PATH, or the plugin lab composer.phar). Not COMPOSER:
+#                  Composer itself reads that variable as the name of the composer.json file.
 #   COOLPAY_PHP    path to the coolpay-php library repository (default: ../coolpay-php)
 #
 # The library commit is pinned in composer.json (extra.coolpay-php.commit, also in composer.lock). The shipped
-# library files (src/, init.php, LICENSE) are taken from exactly that commit with git archive, never from the working
-# tree, and the vendor copy in the zip is compared with them: any difference stops the build. The library repository
-# may be at a later commit; the build stops only when it does not have the pinned one.
+# library package is taken from exactly that commit with git archive, never from the working tree, and the whole
+# package directory in the zip is compared with it: a changed, missing or extra file stops the build. vendor/ may hold
+# only Composer's autoloader and that package, and the autoloader may only point into the library's src/ (no
+# autoload files). The library repository may be at a later commit; the build stops only when it does not have the
+# pinned one.
 # To move to a newer library: update the pin, run `composer update coolpay-id/coolpay-php`, test, commit.
 set -euo pipefail
 
@@ -33,9 +36,11 @@ pick_php() {
   exit 1
 }
 PHP="$(pick_php)"
-if [[ -z "${COMPOSER:-}" ]]; then
-  if command -v composer >/dev/null; then COMPOSER="composer"; else COMPOSER="${PHP} ${LAB_BIN}/composer.phar"; fi
+if [[ -z "${COMPOSER_CMD:-}" ]]; then
+  if command -v composer >/dev/null; then COMPOSER_CMD="composer"; else COMPOSER_CMD="${PHP} ${LAB_BIN}/composer.phar"; fi
 fi
+# Composer reads COMPOSER as the composer.json file name: never pass one on.
+unset COMPOSER
 SDK="${COOLPAY_PHP:-${ROOT}/../coolpay-php}"
 
 VERSION="$(sed -n 's/^ \* Version:[[:space:]]*//p' "${ROOT}/${SLUG}.php" | head -1 | tr -d '\r')"
@@ -68,20 +73,45 @@ echo "coolpay-php: ${PIN} (pinned; library repository HEAD $(git -C "${SDK}" rev
 
 (
   cd "${STAGE}"
-  COMPOSER_MIRROR_PATH_REPOS=1 ${COMPOSER} install --no-dev --optimize-autoloader --classmap-authoritative \
+  COMPOSER_MIRROR_PATH_REPOS=1 ${COMPOSER_CMD} install --no-dev --optimize-autoloader --classmap-authoritative \
     --no-interaction --no-progress --prefer-dist --quiet
 )
 rm -f "${STAGE}/composer.lock" "${STAGE}/composer.json"
 
-# The library files in the zip must be exactly those of the pinned commit.
+# The library package in the zip must be exactly the pinned commit: every file, nothing more, nothing changed.
 PINNED_COPY="${BUILD}/coolpay-php-pinned"
 mkdir -p "${PINNED_COPY}"
-git -C "${SDK}" archive --format=tar "${PIN}" src init.php LICENSE | tar -x -C "${PINNED_COPY}"
+git -C "${SDK}" archive --format=tar "${PIN}" | tar -x -C "${PINNED_COPY}"
 VENDORED="${STAGE}/vendor/coolpay-id/coolpay-php"
-for part in src init.php LICENSE; do
-  diff -r "${PINNED_COPY}/${part}" "${VENDORED}/${part}" >/dev/null \
-    || { echo "vendor/coolpay-id/coolpay-php/${part} differs from coolpay-php ${PIN}" >&2; exit 1; }
-done
+if ! diff -r "${PINNED_COPY}" "${VENDORED}" >/dev/null; then
+  echo "vendor/coolpay-id/coolpay-php differs from coolpay-php ${PIN}:" >&2
+  diff -rq "${PINNED_COPY}" "${VENDORED}" | sed "s#${BUILD}/##g" >&2 || true
+  exit 1
+fi
+
+# vendor/ holds only Composer's autoloader and the library package, and the autoloader only points into its src/.
+listing() { (cd "$1" && LC_ALL=C ls -A | tr '\n' ' '); }
+[[ "$(listing "${STAGE}/vendor")" == "autoload.php composer coolpay-id " ]] \
+  || { echo "vendor/ has unexpected entries: $(listing "${STAGE}/vendor")" >&2; exit 1; }
+[[ "$(listing "${STAGE}/vendor/coolpay-id")" == "coolpay-php " ]] \
+  || { echo "vendor/coolpay-id/ has unexpected entries: $(listing "${STAGE}/vendor/coolpay-id")" >&2; exit 1; }
+COMPOSER_FILES="ClassLoader.php InstalledVersions.php LICENSE autoload_classmap.php autoload_namespaces.php autoload_psr4.php autoload_real.php autoload_static.php installed.json installed.php platform_check.php "
+[[ "$(listing "${STAGE}/vendor/composer")" == "${COMPOSER_FILES}" ]] \
+  || { echo "vendor/composer/ has unexpected entries: $(listing "${STAGE}/vendor/composer")" >&2; exit 1; }
+"${PHP}" -r '
+  $vendor = $argv[1];
+  $src    = $vendor . "/coolpay-id/coolpay-php/src/";
+  $fail   = function ($why) { fwrite(STDERR, "vendor autoloader: " . $why . "\n"); exit(1); };
+  foreach (require $vendor . "/composer/autoload_classmap.php" as $class => $file) {
+    $real = realpath($file);
+    if ($class === "Composer\\InstalledVersions" && $real === realpath($vendor . "/composer/InstalledVersions.php")) { continue; }
+    if ($real === false || strpos($real, realpath($src) . "/") !== 0) { $fail("class " . $class . " maps outside the library src/: " . $file); }
+  }
+  $psr4 = require $vendor . "/composer/autoload_psr4.php";
+  if (array_keys($psr4) !== array("CoolPay\\") || array_map("realpath", $psr4["CoolPay\\"]) !== array(realpath($src))) { $fail("unexpected PSR-4 map"); }
+  if ((require $vendor . "/composer/autoload_namespaces.php") !== array()) { $fail("unexpected PSR-0 map"); }
+  if (file_exists($vendor . "/composer/autoload_files.php") || strpos((string) file_get_contents($vendor . "/composer/autoload_static.php"), "\$files") !== false) { $fail("autoload files are not allowed"); }
+' "${STAGE}/vendor"
 find "${STAGE}" -name '.DS_Store' -delete
 
 # 3. Zip with the plugin folder at the root.

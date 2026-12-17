@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "7d8a654ba01b037aade2e7eadabc936f",
+    "content-hash": "c1ecca1ea0514b57e37b08911a2faae5",
     "packages": [
         {
             "name": "coolpay-id/coolpay-php",

@@ -39,7 +39,7 @@
     "extra": {
         "coolpay-php": {
             "commit": "ecb5568388ec829a77f52c038764da32703daff0",
-            "note": "The coolpay-php commit the release zip bundles. bin/build-zip.sh refuses to build when ../coolpay-php is at another commit."
+            "note": "The coolpay-php commit the release zip bundles. bin/build-zip.sh takes the library package from exactly this commit with git archive (../coolpay-php may be at a later commit, but must have this one) and stops when the bundled package differs from it in any file."
         }
     },
     "scripts": {
