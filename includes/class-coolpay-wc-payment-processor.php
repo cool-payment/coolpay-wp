@@ -228,8 +228,9 @@ final class CoolPay_WC_Payment_Processor {
 	 * of a session that is not one of the order's sessions are ignored. Open sessions change nothing.
 	 *
 	 * A session is stored as `completed` only after its payment was recorded on the order (applied, duplicate, or
-	 * held). When recording fails (a database fault), the session stays unsettled: the next check reads it again and
-	 * applies the payment, and the order is never cancelled meanwhile.
+	 * held) and, for the order's own payment, WooCommerce has really marked the order paid. When recording fails (a
+	 * database fault, another plugin's hook), the session stays unsettled: the next check finishes the claimed payment
+	 * (or reads the session again and applies it), and the order is never cancelled meanwhile.
 	 *
 	 * @param int    $order_id Order ID.
 	 * @param array  $reads    Sessions from the API (each with `id` and `status`).
@@ -247,17 +248,29 @@ final class CoolPay_WC_Payment_Processor {
 			if ( null === $order ) {
 				return null;
 			}
-			$known    = CoolPay_WC_Sessions::ids( $order->get_state()['sessions'] ?? array() );
+			$decision = null;
+			$claimed  = $order->unfinished_payment();
+			if ( null !== $claimed && ( 'sandbox' === $this->config['mode'] ) === $claimed['sandbox'] ) {
+				// A payment claimed earlier but not marked paid: finish it first (this throws when it fails again).
+				$decision = $this->decide_and_apply( $order, $order->get_state(), $claimed, $source );
+			} elseif ( null !== $claimed ) {
+				$this->logger->log( 'warning', sprintf( 'Order %d: payment %s was claimed in the other mode and is not marked paid yet; it is finished when the store is back in that mode. The order is not cancelled meanwhile.', $order_id, $claimed['reference'] ) );
+			}
+
+			$known    = array_column( CoolPay_WC_Sessions::normalize( $order->get_state()['sessions'] ?? array() ), null, 'id' );
 			$statuses = array();
 			$payments = array();
 			foreach ( $reads as $session ) {
 				$id = is_array( $session ) ? (string) ( $session['id'] ?? '' ) : '';
-				if ( '' === $id || ! in_array( $id, $known, true ) ) {
+				if ( '' === $id || ! isset( $known[ $id ] ) ) {
 					$this->logger->log( 'warning', sprintf( 'Order %d: session %s is not one of its sessions; ignored.', $order_id, $id ) );
 					continue;
 				}
 				$status = (string) ( $session['status'] ?? '' );
-				if ( CoolPay_WC_Sessions::OPEN === $status || CoolPay_WC_Sessions::EXPIRED === $status ) {
+				if ( CoolPay_WC_Sessions::EXPIRED === $status && ! CoolPay_WC_Sessions::may_store( $known[ $id ], $status, $this->now() ) ) {
+					// A late payment can still complete it: unsure until its end time plus the grace has passed.
+					$this->logger->log( 'info', sprintf( 'Order %d: session %s reads expired before its end time plus %d s; it is read again.', $order_id, $id, CoolPay_WC_Sessions::GRACE ) );
+				} elseif ( CoolPay_WC_Sessions::OPEN === $status || CoolPay_WC_Sessions::EXPIRED === $status ) {
 					$statuses[ $id ] = $status;
 				}
 				$paid = self::event_from_session( $session );
@@ -268,11 +281,11 @@ final class CoolPay_WC_Payment_Processor {
 				}
 			}
 
-			$decision = null;
 			foreach ( $payments as $id => $paid ) {
-				$result = $this->decide_and_apply( $order, $order->get_state(), $paid, $source );
-				if ( ! empty( $result['record'] ) || 'replay' === $result['reason'] ) {
-					// The payment is on the order now: this session is settled.
+				$result   = $this->decide_and_apply( $order, $order->get_state(), $paid, $source );
+				$recorded = ! empty( $result['record'] ) || in_array( $result['reason'], array( 'replay', 'resume' ), true );
+				if ( $recorded && ( $order->get_state()['unfinished_reference'] ?? '' ) !== $paid['reference'] ) {
+					// The payment is on the order now, and the order is really paid when it is its own payment.
 					$statuses[ $id ] = CoolPay_WC_Sessions::COMPLETED;
 				}
 				$decision = null === $decision || CoolPay_WC_Payment_State::COMPLETE === $result['action'] ? $result : $decision;
@@ -285,7 +298,7 @@ final class CoolPay_WC_Payment_Processor {
 			}
 
 			$state = $order->get_state();
-			if ( 'pending' === ( $state['status'] ?? '' ) && empty( $state['paid'] )
+			if ( 'pending' === ( $state['status'] ?? '' ) && empty( $state['paid'] ) && '' === ( $state['unfinished_reference'] ?? '' )
 				&& CoolPay_WC_Sessions::all_expired( $state['sessions'] ?? array(), (string) $this->config['mode'], $this->now() ) ) {
 				$sessions               = CoolPay_WC_Sessions::normalize( $state['sessions'] );
 				$newest                 = end( $sessions );
@@ -370,7 +383,7 @@ final class CoolPay_WC_Payment_Processor {
 			$state = $order->get_state();
 			if ( CoolPay_WC_Payment_State::STATUS_EXPIRED === strtoupper( (string) ( $event['status'] ?? '' ) ) ) {
 				// An expired bill cancels the order only when every session of the order has ended.
-				$state['session_ended'] = CoolPay_WC_Sessions::all_ended( $state['sessions'] ?? array(), $this->now() );
+				$state['session_ended'] = CoolPay_WC_Sessions::all_ended( $state['sessions'] ?? array(), (string) $this->config['mode'], $this->now() );
 			}
 			return $this->decide_and_apply( $order, $state, $event, $source );
 		} finally {

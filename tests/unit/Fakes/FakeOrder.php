@@ -53,6 +53,35 @@ final class FakeOrder implements CoolPay_WC_Order_Interface {
 	public $fail_apply = 0;
 
 	/**
+	 * Number of times WooCommerce's "payment complete" step fails after the payment was claimed (another plugin's
+	 * hook threw and WooCommerce returned false).
+	 *
+	 * @var int
+	 */
+	public $fail_complete = 0;
+
+	/**
+	 * Number of times a hook on the "payment received" note throws after the note was written.
+	 *
+	 * @var int
+	 */
+	public $fail_note = 0;
+
+	/**
+	 * The claimed payment event, for unfinished_payment().
+	 *
+	 * @var array|null
+	 */
+	public $claimed = null;
+
+	/**
+	 * Reference whose "payment received" note was written.
+	 *
+	 * @var string
+	 */
+	public $noted = '';
+
+	/**
 	 * Tokens of recorded sessions, by session ID.
 	 *
 	 * @var array
@@ -144,7 +173,13 @@ final class FakeOrder implements CoolPay_WC_Order_Interface {
 		$state             = $this->state;
 		$state['sessions'] = CoolPay_WC_Sessions::with_current( $state['sessions'], null === $this->current ? array() : $this->current );
 		$state['live_payment_review'] = (bool) preg_grep( '/^IGNORED_LIVE:/', $state['processed'] );
+		// Claimed but not marked paid (state 'paid' is the "really paid" flag here).
+		$state['unfinished_reference'] = '' !== $state['paid_reference'] && ! $state['paid'] ? $state['paid_reference'] : '';
 		return $state;
+	}
+
+	public function unfinished_payment() {
+		return '' === $this->get_state()['unfinished_reference'] ? null : $this->claimed;
 	}
 
 	/**
@@ -165,10 +200,26 @@ final class FakeOrder implements CoolPay_WC_Order_Interface {
 		}
 		switch ( $decision['action'] ) {
 			case CoolPay_WC_Payment_State::COMPLETE:
-				$this->state['paid']           = true;
-				$this->state['paid_reference'] = $event['reference'];
-				$this->state['status']         = 'processing';
-				$this->notes[]                 = 'paid ' . $event['reference'];
+				if ( 'resume' !== $decision['reason'] ) {
+					$this->state['paid_reference'] = $event['reference'];
+					$this->claimed                 = $event;
+				}
+				if ( $this->noted !== $event['reference'] ) {
+					$this->noted   = $event['reference'];
+					$this->notes[] = 'paid ' . $event['reference'];
+					if ( $this->fail_note > 0 ) {
+						--$this->fail_note;
+						throw new Error( 'A woocommerce_order_note_added hook failed.' );
+					}
+				}
+				if ( ! $this->state['paid'] ) {
+					if ( $this->fail_complete > 0 ) {
+						--$this->fail_complete;
+						throw new RuntimeException( 'Order ' . $this->get_id() . ': WooCommerce did not complete payment ' . $event['reference'] . ' (payment_complete failed).' );
+					}
+					$this->state['paid']   = true;
+					$this->state['status'] = 'processing';
+				}
 				break;
 			case CoolPay_WC_Payment_State::DUPLICATE:
 				$this->notes[] = 'Pembayaran ganda ' . $event['reference'];

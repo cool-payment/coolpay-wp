@@ -32,6 +32,8 @@ final class CoolPay_WC_Order_Adapter implements CoolPay_WC_Order_Interface {
 	const META_PAID_METHOD        = '_coolpay_paid_method';
 	const META_FEE                = '_coolpay_fee';
 	const META_PAID_AT            = '_coolpay_paid_at';
+	const META_PAID_MODE          = '_coolpay_paid_mode';
+	const META_PAID_NOTE          = '_coolpay_paid_note';
 	const META_DUPLICATES         = '_coolpay_duplicate_references';
 	const META_MISMATCH_REFERENCE = '_coolpay_mismatch_reference';
 
@@ -91,6 +93,23 @@ final class CoolPay_WC_Order_Adapter implements CoolPay_WC_Order_Interface {
 				'attempt'    => (int) $order->get_meta( self::META_SESSION_ATTEMPT ),
 			)
 		);
+	}
+
+	/**
+	 * The payment reference this order has claimed but WooCommerce has not marked paid yet ('' when there is none).
+	 * Claiming (paid reference and event key saved) and WooCommerce's "payment complete" step can be separated by a
+	 * fault (another plugin's hook throwing, a database fault). Such an order is finished by the next callback or
+	 * status check, stays in the status-check set, and is never cancelled automatically.
+	 *
+	 * @param WC_Order $order Order.
+	 * @return string
+	 */
+	public static function unfinished_reference( WC_Order $order ) {
+		$reference = (string) $order->get_meta( self::META_PAID_REFERENCE );
+		if ( '' === $reference || $order->is_paid() || null !== $order->get_date_paid( 'edit' ) || $order->has_status( 'refunded' ) ) {
+			return '';
+		}
+		return $reference;
 	}
 
 	/**
@@ -226,23 +245,55 @@ final class CoolPay_WC_Order_Adapter implements CoolPay_WC_Order_Interface {
 		} catch ( InvalidArgumentException $e ) {
 			$amount = -1;
 		}
-		$processed = $this->order->get_meta( self::META_PROCESSED );
+		$processed  = $this->order->get_meta( self::META_PROCESSED );
+		$unfinished = self::unfinished_reference( $this->order );
 
 		return array(
-			'status'              => $status,
-			'paid'                => '' !== $paid_reference || $this->order->is_paid() || 'refunded' === $status,
-			'paid_reference'      => $paid_reference,
-			'amount'              => $amount,
-			'currency'            => (string) $this->order->get_currency(),
-			'sessions'            => self::sessions( $this->order ),
-			'processed'           => is_array( $processed ) ? $processed : array(),
-			'live_payment_review' => self::has_live_payment_review( $this->order ),
+			'status'               => $status,
+			// Really paid: a claimed reference counts only once WooCommerce has marked the order paid.
+			'paid'                 => '' === $unfinished && ( '' !== $paid_reference || $this->order->is_paid() || 'refunded' === $status ),
+			'paid_reference'       => $paid_reference,
+			'unfinished_reference' => $unfinished,
+			'amount'               => $amount,
+			'currency'             => (string) $this->order->get_currency(),
+			'sessions'             => self::sessions( $this->order ),
+			'processed'            => is_array( $processed ) ? $processed : array(),
+			'live_payment_review'  => self::has_live_payment_review( $this->order ),
+		);
+	}
+
+	/**
+	 * The claimed payment as an event, to finish it (see unfinished_reference()), or null when there is none. Built
+	 * from what was stored when the verified payment was claimed; no CoolPay call is needed.
+	 *
+	 * @return array|null
+	 */
+	public function unfinished_payment() {
+		$reference = self::unfinished_reference( $this->order );
+		if ( '' === $reference ) {
+			return null;
+		}
+		$mode = (string) $this->order->get_meta( self::META_PAID_MODE );
+		$mode = '' !== $mode ? $mode : (string) $this->order->get_meta( self::META_MODE );
+		$fee  = $this->order->get_meta( self::META_FEE );
+		return array(
+			'event'     => 'payment.succeeded',
+			'reference' => $reference,
+			'status'    => CoolPay_WC_Payment_State::STATUS_PAID,
+			'amount'    => $this->get_state()['amount'],
+			'fee'       => '' === $fee ? null : (int) $fee,
+			'method'    => (string) $this->order->get_meta( self::META_PAID_METHOD ),
+			'paid_at'   => (string) $this->order->get_meta( self::META_PAID_AT ),
+			'sandbox'   => 'live' !== $mode,
 		);
 	}
 
 	/**
 	 * Applies a decision. The event key is saved (and checked in the database) before the order changes, so a
-	 * payment is never answered as recorded when the database did not take it.
+	 * payment is never answered as recorded when the database did not take it. A payment is recorded only when
+	 * WooCommerce has really marked the order paid: when that step fails (another plugin's hook, a database fault),
+	 * this throws, the callback answers 5xx or the check reads again, and the claimed payment is finished then
+	 * (`resume`) without a second note.
 	 *
 	 * @param array  $decision Decision from CoolPay_WC_Payment_State::decide().
 	 * @param array  $event    Event.
@@ -254,11 +305,14 @@ final class CoolPay_WC_Order_Adapter implements CoolPay_WC_Order_Interface {
 		$method    = CoolPay_WC_Api::method_name( (string) ( $event['method'] ?? '' ) );
 		$suffix    = 'callback' === $source ? '' : ' ' . __( '(confirmed by a CoolPay status check)', 'coolpay-for-woocommerce' );
 
-		if ( CoolPay_WC_Payment_State::COMPLETE === $decision['action'] ) {
+		if ( CoolPay_WC_Payment_State::COMPLETE === $decision['action'] && 'resume' !== $decision['reason'] ) {
 			$order->update_meta_data( self::META_PAID_REFERENCE, $reference );
 			$order->update_meta_data( self::META_PAID_METHOD, (string) ( $event['method'] ?? '' ) );
 			$order->update_meta_data( self::META_FEE, isset( $event['fee'] ) ? (int) $event['fee'] : '' );
 			$order->update_meta_data( self::META_PAID_AT, (string) ( $event['paid_at'] ?? '' ) );
+			$order->update_meta_data( self::META_PAID_MODE, false === ( $event['sandbox'] ?? null ) ? 'live' : 'sandbox' );
+			// In the status-check set until WooCommerce has marked it paid (a fault in between is finished there).
+			$order->update_meta_data( self::META_LAST_CHECKED, time() );
 		}
 		if ( CoolPay_WC_Payment_State::DUPLICATE === $decision['action'] ) {
 			$duplicates   = $order->get_meta( self::META_DUPLICATES );
@@ -278,16 +332,22 @@ final class CoolPay_WC_Order_Adapter implements CoolPay_WC_Order_Interface {
 		switch ( $decision['action'] ) {
 			case CoolPay_WC_Payment_State::COMPLETE:
 				$this->verify_saved( self::META_PAID_REFERENCE, $reference );
-				$order->add_order_note(
-					sprintf(
-						/* translators: 1: payment method, 2: CoolPay payment reference, 3: CoolPay fee. */
-						__( 'CoolPay payment received. Method: %1$s. Reference: %2$s. Fee: %3$s.', 'coolpay-for-woocommerce' ),
-						$method,
-						$reference,
-						self::money( $event['fee'] ?? null )
-					) . $suffix
-				);
-				$order->payment_complete( $reference );
+				// One note per payment, also when this is the retry that finishes it. The marker is saved first, so a
+				// note hook that throws after the note was written does not lead to a second note.
+				if ( (string) $order->get_meta( self::META_PAID_NOTE ) !== $reference ) {
+					$order->update_meta_data( self::META_PAID_NOTE, $reference );
+					$order->save();
+					$order->add_order_note(
+						sprintf(
+							/* translators: 1: payment method, 2: CoolPay payment reference, 3: CoolPay fee. */
+							__( 'CoolPay payment received. Method: %1$s. Reference: %2$s. Fee: %3$s.', 'coolpay-for-woocommerce' ),
+							$method,
+							$reference,
+							self::money( $event['fee'] ?? null )
+						) . $suffix
+					);
+				}
+				$this->complete_payment( $reference );
 				break;
 
 			case CoolPay_WC_Payment_State::DUPLICATE:
@@ -343,6 +403,27 @@ final class CoolPay_WC_Order_Adapter implements CoolPay_WC_Order_Interface {
 			case CoolPay_WC_Payment_State::NOTE:
 				$order->add_order_note( $this->note_for( $decision['reason'], $event ) . $suffix );
 				break;
+		}
+	}
+
+	/**
+	 * Has WooCommerce mark the order paid, and checks that it did. WooCommerce catches an exception from a
+	 * `woocommerce_pre_payment_complete` hook and only returns false: that is a failure here, never a recorded payment.
+	 *
+	 * @param string $reference CoolPay payment reference.
+	 * @throws RuntimeException When the order is not paid afterwards.
+	 */
+	private function complete_payment( $reference ) {
+		$order = $this->order;
+		if ( $order->is_paid() || null !== $order->get_date_paid( 'edit' ) ) {
+			return;
+		}
+		if ( true !== $order->payment_complete( $reference ) ) {
+			throw new RuntimeException( esc_html( sprintf( 'Order %d: WooCommerce did not complete payment %s (payment_complete failed); the next callback or status check finishes it.', (int) $this->get_id(), $reference ) ) );
+		}
+		$fresh = CoolPay_WC_Order_Store::fresh_order( $this->get_id() );
+		if ( ! $fresh instanceof WC_Order || '' !== self::unfinished_reference( $fresh ) ) {
+			throw new RuntimeException( esc_html( sprintf( 'Order %d: payment %s is not saved as paid (status %s); the next callback or status check finishes it.', (int) $this->get_id(), $reference, $fresh instanceof WC_Order ? $fresh->get_status() : 'unknown' ) ) );
 		}
 	}
 

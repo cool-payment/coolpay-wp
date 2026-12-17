@@ -273,9 +273,18 @@ final class CoolPay_WC_Plugin {
 			}
 		}
 		try {
-			$decision = array() === $to_read || array() !== $reads
-				? $this->processor()->sync_sessions( (int) $order_id, $reads, $source )
-				: false;
+			if ( array() !== $reads || '' !== CoolPay_WC_Order_Adapter::unfinished_reference( $order ) ) {
+				// Also without a read: a payment claimed earlier but not marked paid is finished from stored data.
+				$decision = $this->processor()->sync_sessions( (int) $order_id, $reads, $source );
+			} elseif ( array() !== $to_read ) {
+				$decision = false;
+			} elseif ( CoolPay_WC_Sessions::all_expired( $sessions, $mode, time() ) ) {
+				$decision = $this->processor()->sync_sessions( (int) $order_id, array(), $source );
+			} else {
+				// Nothing to read and nothing ended (a live session while the store is in test mode, or a session
+				// within its grace): no lock, no CoolPay call; the order stays in the check set.
+				$decision = null;
+			}
 		} catch ( Throwable $e ) {
 			// Nothing was settled: the sessions are read again on the next check.
 			$this->logger()->log( 'error', sprintf( 'Order %d: applying the session status failed, it is checked again later: %s', (int) $order_id, $e->getMessage() ) );
@@ -287,7 +296,8 @@ final class CoolPay_WC_Plugin {
 
 	/**
 	 * Records when an order was last checked, for the polling order, and takes it out of polling once nothing can
-	 * change any more: it is paid, or the final status of every session is known.
+	 * change any more: it is really paid, or the final status of every session is known and no claimed payment waits
+	 * to be finished.
 	 *
 	 * @param int    $order_id Order ID.
 	 * @param string $mode     Active mode.
@@ -297,7 +307,8 @@ final class CoolPay_WC_Plugin {
 		if ( ! $order instanceof WC_Order ) {
 			return;
 		}
-		if ( $order->is_paid() || ! CoolPay_WC_Sessions::any_unsettled( CoolPay_WC_Order_Adapter::sessions( $order ), $mode, time() ) ) {
+		$unfinished = '' !== CoolPay_WC_Order_Adapter::unfinished_reference( $order );
+		if ( ! $unfinished && ( $order->is_paid() || ! CoolPay_WC_Sessions::any_unsettled( CoolPay_WC_Order_Adapter::sessions( $order ), $mode, time() ) ) ) {
 			$order->delete_meta_data( CoolPay_WC_Order_Adapter::META_LAST_CHECKED );
 		} else {
 			$order->update_meta_data( CoolPay_WC_Order_Adapter::META_LAST_CHECKED, time() );
@@ -307,24 +318,21 @@ final class CoolPay_WC_Plugin {
 	}
 
 	/**
-	 * Keeps WooCommerce from cancelling an unpaid CoolPay order (hold stock setting) while a bill of any of its
-	 * sessions can still be paid, or while a live payment for it waits for staff review.
+	 * Keeps WooCommerce from cancelling an unpaid CoolPay order (hold stock setting) by the same rule as the plugin's
+	 * own check: never while the order has a claimed payment reference, a live payment waiting for staff review, or a
+	 * session that is not settled as expired (also one that passed its end time but was never read, and a live
+	 * session the store cannot read in test mode). An order without any CoolPay session is left to WooCommerce.
 	 *
 	 * @param bool     $cancel Whether WooCommerce cancels the order.
 	 * @param WC_Order $order  Order.
 	 * @return bool
 	 */
 	public function keep_payable_orders( $cancel, $order ) {
-		if ( $cancel && $order instanceof WC_Order && 'coolpay' === $order->get_payment_method() ) {
-			if ( CoolPay_WC_Sessions::latest_expiry( CoolPay_WC_Order_Adapter::sessions( $order ) ) > time() ) {
-				return false;
-			}
-			// A live payment for this order was not applied: staff decide, it is never cancelled automatically.
-			if ( CoolPay_WC_Order_Adapter::has_live_payment_review( $order ) ) {
-				return false;
-			}
+		if ( ! $cancel || ! $order instanceof WC_Order || 'coolpay' !== $order->get_payment_method() ) {
+			return $cancel;
 		}
-		return $cancel;
+		$state = ( new CoolPay_WC_Order_Adapter( $order ) )->get_state();
+		return CoolPay_WC_Payment_State::may_auto_cancel( $state, CoolPay_WC_Settings::mode(), time() );
 	}
 
 	/**

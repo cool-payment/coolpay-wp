@@ -15,7 +15,8 @@ defined( 'ABSPATH' ) || exit;
  * - an event acts only when its mode (sandbox flag, and for a callback the mode of the verifying secret) is the
  *   active mode of the store, and only on an order with a CoolPay session of that mode created by this site;
  * - a result read from a checkout session counts only when that session is one of the order's sessions;
- * - each (reference, status) is processed once;
+ * - each (reference, status) is processed once, except a payment that was claimed but not marked paid yet (a fault
+ *   between the two steps): its next delivery or read finishes it (`resume`), so it is never a replay or a duplicate;
  * - CoolPay takes rupiah only: a PAID payment for an order in another currency puts it on hold, never completes it;
  * - a PAID payment completes the order, also after the order was failed or cancelled (a late payment wins);
  * - a second PAID payment with another reference on a paid order is a duplicate payment, flagged for a manual refund;
@@ -50,7 +51,8 @@ final class CoolPay_WC_Payment_State {
 	/**
 	 * Decides the effect of one event on an order.
 	 *
-	 * @param array $order  `status` (WooCommerce status without `wc-`), `paid` (bool), `paid_reference` (string|null),
+	 * @param array $order  `status` (WooCommerce status without `wc-`), `paid` (bool: really paid),
+	 *                      `paid_reference` (string|null), `unfinished_reference` (string: claimed, not marked paid yet),
 	 *                      `amount` (int rupiah), `currency` (the order's own currency), `sessions` (see
 	 *                      CoolPay_WC_Sessions), `processed` (list of event keys), `live_payment_review` (bool: a
 	 *                      verified live payment was not applied and waits for staff), `session_ended` (bool|null, only
@@ -82,12 +84,19 @@ final class CoolPay_WC_Payment_State {
 			return self::result( self::IGNORE, 'stale_session', false );
 		}
 
+		$status     = strtoupper( (string) ( $event['status'] ?? '' ) );
+		$unfinished = (string) ( $order['unfinished_reference'] ?? '' );
+		if ( self::STATUS_PAID === $status && '' !== $unfinished && (string) ( $event['reference'] ?? '' ) === $unfinished ) {
+			// Claimed earlier, but the order was not marked paid (a fault in between): finish it, once.
+			return self::result( self::COMPLETE, 'resume', false );
+		}
+
 		if ( in_array( self::event_key( $event ), (array) ( $order['processed'] ?? array() ), true ) ) {
 			return self::result( self::IGNORE, 'replay', false );
 		}
 
-		$status = strtoupper( (string) ( $event['status'] ?? '' ) );
-		$paid   = ! empty( $order['paid'] );
+		// A claimed payment counts as a payment here: another one is a duplicate, and nothing cancels the order.
+		$paid = ! empty( $order['paid'] ) || '' !== $unfinished;
 
 		if ( self::STATUS_PAID === $status ) {
 			if ( 'IDR' !== strtoupper( (string) ( $order['currency'] ?? '' ) ) ) {
@@ -129,6 +138,29 @@ final class CoolPay_WC_Payment_State {
 		}
 
 		return self::result( self::IGNORE, 'unknown_status', false );
+	}
+
+	/**
+	 * Whether WooCommerce may cancel the unpaid order by its own cleanup (hold stock setting), by the same rule as the
+	 * plugin's own check: never with a claimed payment reference (paid or not marked paid yet), never with a live
+	 * payment waiting for staff review, and never while a session is not settled as expired (also one past its end
+	 * time that was never read, and a live session the store cannot read in test mode). An order without any CoolPay
+	 * session is left to WooCommerce.
+	 *
+	 * @param array  $order State (see decide()).
+	 * @param string $mode  Active mode.
+	 * @param int    $now   Unix time.
+	 * @return bool
+	 */
+	public static function may_auto_cancel( array $order, $mode, $now ) {
+		if ( '' !== (string) ( $order['paid_reference'] ?? '' ) || '' !== (string) ( $order['unfinished_reference'] ?? '' ) || ! empty( $order['paid'] ) ) {
+			return false;
+		}
+		if ( ! empty( $order['live_payment_review'] ) ) {
+			return false;
+		}
+		$sessions = CoolPay_WC_Sessions::normalize( $order['sessions'] ?? array() );
+		return array() === $sessions || CoolPay_WC_Sessions::all_expired( $sessions, $mode, $now );
 	}
 
 	/**

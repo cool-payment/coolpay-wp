@@ -273,7 +273,7 @@ final class PaymentProcessorTest extends TestCase {
 
 	public function test_expired_bill_keeps_the_order_pending_while_any_session_is_open(): void {
 		// The first session has ended; a newer one is still open.
-		$this->order->state['sessions'][0]['expires_at'] = time() - 60;
+		$this->order->state['sessions'][0]['expires_at'] = time() - 300;
 		$this->order->add_session( 'sess-2' );
 		$result = $this->send( $this->body( 'EXPIRED' ) );
 
@@ -283,14 +283,14 @@ final class PaymentProcessorTest extends TestCase {
 
 	public function test_expired_bill_keeps_the_order_pending_while_an_older_session_is_open(): void {
 		// A newer session expired early, but the bills of the older one can still be paid.
-		$this->order->add_session( 'sess-2', array( 'expires_at' => time() - 60 ) );
+		$this->order->add_session( 'sess-2', array( 'expires_at' => time() - 300 ) );
 		$this->assertSame( 'session_open', $this->send( $this->body( 'EXPIRED' ) )['body']['reason'] );
 		$this->assertSame( 'pending', $this->order->state['status'] );
 	}
 
 	public function test_expired_bill_cancels_the_order_only_when_all_sessions_have_ended(): void {
 		$this->order->state['sessions'][0]['expires_at'] = time() - 120;
-		$this->order->add_session( 'sess-2', array( 'expires_at' => time() - 60 ) );
+		$this->order->add_session( 'sess-2', array( 'expires_at' => time() - 300 ) );
 		$result = $this->send( $this->body( 'EXPIRED' ) );
 
 		$this->assertSame( 'cancel', $result['body']['result'] );
@@ -420,7 +420,7 @@ final class PaymentProcessorTest extends TestCase {
 		$live->handle_callback( 'POST', $body, Webhook::computeSignature( $body, self::LIVE_SECRET ) );
 
 		// Later every session ends, and the store is back in test mode.
-		$this->order->state['sessions'][0]['expires_at'] = time() - 60;
+		$this->order->state['sessions'][0]['expires_at'] = time() - 300;
 		$expired = $this->send( $this->body( 'EXPIRED', 'TEST-0015' ) );
 		$this->assertSame( 'staff_review', $expired['body']['reason'] );
 		$this->assertSame( 'staff_review', $this->processor->sync_sessions( 21, array( $this->session( 'sess-1', 'expired' ) ) )['reason'] );
@@ -557,7 +557,8 @@ final class PaymentProcessorTest extends TestCase {
 	}
 
 	public function test_sync_cancels_only_when_every_session_has_expired(): void {
-		$this->order->add_session( 'sess-2' );
+		$this->order->state['sessions'][0]['expires_at'] = time() - 300;
+		$this->order->add_session( 'sess-2', array( 'expires_at' => time() - 300 ) );
 
 		// One open session left: nothing changes.
 		$this->assertNull( $this->processor->sync_sessions( 21, array( $this->session( 'sess-1', 'expired' ), $this->session( 'sess-2', 'open' ) ), 'poll' ) );
@@ -706,7 +707,7 @@ final class PaymentProcessorTest extends TestCase {
 
 	public function test_session_check_before_a_new_session_is_stored_keeps_the_new_session(): void {
 		// Session A has ended; a status check takes the lock first and cancels the order (it knows only A).
-		$this->order->state['sessions'][0]['expires_at'] = time() - 60;
+		$this->order->state['sessions'][0]['expires_at'] = time() - 300;
 		$this->assertSame( 'cancel', $this->processor->sync_sessions( 21, array( $this->session( 'sess-1', 'expired' ) ) )['action'] );
 
 		// Then the reload that created session B stores it: B is kept, and no payment window opens.
@@ -721,7 +722,7 @@ final class PaymentProcessorTest extends TestCase {
 	}
 
 	public function test_new_session_stored_before_a_session_check_is_never_cancelled_by_it(): void {
-		$this->order->state['sessions'][0]['expires_at'] = time() - 60;
+		$this->order->state['sessions'][0]['expires_at'] = time() - 300;
 		$this->assertTrue( $this->processor->store_session( 21, $this->new_session( 'sess-B' ), array( 'token' => 'tok-B', 'hash' => 'h', 'merchant_ref' => 'WC-21' ) )['payable'] );
 
 		// The status check read only A (it started before B existed): A expired, but B is open.
@@ -739,8 +740,9 @@ final class PaymentProcessorTest extends TestCase {
 
 	public function test_current_session_missing_from_the_list_is_never_treated_as_ended(): void {
 		// The state the race used to leave: the list has only A (expired), the current session is B.
-		$this->order->state['sessions'][0]['status'] = 'expired';
-		$this->order->current                        = $this->new_session( 'sess-B' );
+		$this->order->state['sessions'][0]['status']     = 'expired';
+		$this->order->state['sessions'][0]['expires_at'] = time() - 300;
+		$this->order->current                            = array( 'expires_at' => time() - 300 ) + $this->new_session( 'sess-B' );
 
 		$this->assertNull( $this->processor->sync_sessions( 21, array( $this->session( 'sess-1', 'expired' ) ) ) );
 		$this->assertSame( 'pending', $this->order->state['status'] );
@@ -766,7 +768,7 @@ final class PaymentProcessorTest extends TestCase {
 		$this->assertFalse( CoolPay_WC_Sessions::all_expired( $this->order->get_state()['sessions'], 'sandbox', time() + 999999 ) );
 
 		// The next check, even after the session time has passed, applies the payment.
-		$this->order->state['sessions'][0]['expires_at'] = time() - 60;
+		$this->order->state['sessions'][0]['expires_at'] = time() - 300;
 		$this->assertSame( 'complete', $this->processor->sync_sessions( 21, array( $paid ) )['action'] );
 		$this->assertTrue( $this->order->state['paid'] );
 		$this->assertSame( array( 'completed' ), array_column( $this->order->get_state()['sessions'], 'status' ) );
@@ -783,9 +785,172 @@ final class PaymentProcessorTest extends TestCase {
 	}
 
 	public function test_completed_session_without_a_paid_payment_stays_unsettled(): void {
-		$this->order->state['sessions'][0]['expires_at'] = time() - 60;
+		$this->order->state['sessions'][0]['expires_at'] = time() - 300;
 		$this->assertNull( $this->processor->sync_sessions( 21, array( $this->session( 'sess-1', 'completed' ) ) ) );
 		$this->assertSame( array( 'open' ), array_column( $this->order->get_state()['sessions'], 'status' ) );
 		$this->assertSame( 'pending', $this->order->state['status'] );
+	}
+
+	/**
+	 * Notes of the payment received for a reference.
+	 *
+	 * @param string $reference Reference.
+	 * @return int
+	 */
+	private function paid_notes( $reference ) {
+		return count( array_keys( $this->order->notes, 'paid ' . $reference, true ) );
+	}
+
+	public function test_failed_payment_complete_answers_500_and_the_retry_finishes_it_with_one_note(): void {
+		// A woocommerce_pre_payment_complete hook throws: WooCommerce returns false after the payment was claimed.
+		$this->order->fail_complete = 1;
+		$body                       = $this->body( 'PAID', 'TEST-0040' );
+
+		$first = $this->send( $body );
+		$this->assertSame( 500, $first['status'] );
+		$this->assertFalse( $this->order->state['paid'] );
+		$this->assertSame( 'TEST-0040', $this->order->get_state()['unfinished_reference'] );
+		$this->assertSame( array(), $this->store->held );
+
+		$retry = $this->send( $body );
+		$this->assertSame( 200, $retry['status'] );
+		$this->assertSame( array( 'result' => 'complete', 'reason' => 'resume' ), array_intersect_key( $retry['body'], array_flip( array( 'result', 'reason' ) ) ) );
+		$this->assertTrue( $this->order->state['paid'] );
+		$this->assertSame( 'processing', $this->order->state['status'] );
+		$this->assertSame( 1, $this->paid_notes( 'TEST-0040' ) );
+		$this->assertCount( 1, array_keys( $this->order->state['processed'], CoolPay_WC_Payment_State::event_key( json_decode( $body, true ) ), true ), 'one event key' );
+
+		// Now it is fully applied: a third delivery is a plain replay.
+		$this->assertSame( 'replay', $this->send( $body )['body']['reason'] );
+		$this->assertSame( 1, $this->paid_notes( 'TEST-0040' ) );
+	}
+
+	public function test_note_hook_error_answers_500_and_the_retry_finishes_it_with_one_note(): void {
+		// A woocommerce_order_note_added hook throws an Error after the "payment received" note was written.
+		$this->order->fail_note = 1;
+		$body                   = $this->body( 'PAID', 'TEST-0041' );
+
+		$this->assertSame( 500, $this->send( $body )['status'] );
+		$this->assertFalse( $this->order->state['paid'] );
+		$this->assertSame( 'TEST-0041', $this->order->get_state()['unfinished_reference'] );
+
+		$retry = $this->send( $body );
+		$this->assertSame( 200, $retry['status'] );
+		$this->assertSame( 'resume', $retry['body']['reason'] );
+		$this->assertTrue( $this->order->state['paid'] );
+		$this->assertSame( 1, $this->paid_notes( 'TEST-0041' ) );
+	}
+
+	public function test_status_check_never_settles_a_claimed_payment_until_the_order_is_paid(): void {
+		$paid                       = $this->session( 'sess-1', 'completed', 'TEST-0042' );
+		$this->order->fail_complete = 2;
+
+		foreach ( array( 1, 2 ) as $attempt ) {
+			try {
+				$this->processor->sync_sessions( 21, array( $paid ) );
+				$this->fail( 'a failed payment_complete must reach the caller (attempt ' . $attempt . ')' );
+			} catch ( RuntimeException $e ) {
+				$this->assertStringContainsString( 'payment_complete failed', $e->getMessage() );
+			}
+			// Not settled: the session stays unread-open, the order stays in the check set and is never cancelled.
+			$this->assertSame( array( 'open' ), array_column( $this->order->get_state()['sessions'], 'status' ) );
+			$this->assertSame( 'TEST-0042', $this->order->get_state()['unfinished_reference'] );
+			$this->assertFalse( CoolPay_WC_Payment_State::may_auto_cancel( $this->order->get_state(), 'sandbox', time() + 999999 ) );
+			$this->assertSame( array(), $this->store->held );
+		}
+
+		// Its session has ended and expired bills arrive meanwhile: the claimed payment is never cancelled.
+		$this->order->state['sessions'][0]['expires_at'] = time() - 300;
+		$this->assertSame( 'late_after_paid', $this->send( $this->body( 'EXPIRED', 'TEST-0043' ) )['body']['reason'] );
+		$this->assertSame( 'pending', $this->order->state['status'] );
+
+		// The next check finishes it without any read (the claimed payment is stored), with one note.
+		$decision = $this->processor->sync_sessions( 21, array() );
+		$this->assertSame( array( 'complete', 'resume' ), array( $decision['action'], $decision['reason'] ) );
+		$this->assertTrue( $this->order->state['paid'] );
+		$this->assertSame( 1, $this->paid_notes( 'TEST-0042' ) );
+
+		// Read again afterwards: a plain replay, and only now is the session settled.
+		$this->assertSame( 'replay', $this->processor->sync_sessions( 21, array( $paid ) )['reason'] );
+		$this->assertSame( array( 'completed' ), array_column( $this->order->get_state()['sessions'], 'status' ) );
+		$this->assertSame( array( 'complete:paid', 'complete:resume', 'note:late_after_paid', 'complete:resume', 'ignore:replay' ), $this->order->actions() );
+	}
+
+	public function test_status_check_with_the_read_finishes_a_claimed_payment_and_settles_the_session(): void {
+		$paid                       = $this->session( 'sess-1', 'completed', 'TEST-0044' );
+		$this->order->fail_complete = 1;
+		try {
+			$this->processor->sync_sessions( 21, array( $paid ) );
+			$this->fail( 'a failed payment_complete must reach the caller' );
+		} catch ( RuntimeException $e ) {
+			$this->assertStringContainsString( 'payment_complete failed', $e->getMessage() );
+		}
+
+		$decision = $this->processor->sync_sessions( 21, array( $paid ) );
+		$this->assertSame( 'resume', $decision['reason'] );
+		$this->assertTrue( $this->order->state['paid'] );
+		$this->assertSame( array( 'completed' ), array_column( $this->order->get_state()['sessions'], 'status' ) );
+		$this->assertSame( 1, $this->paid_notes( 'TEST-0044' ) );
+	}
+
+	public function test_replay_of_a_fully_applied_payment_settles_its_session(): void {
+		$paid = $this->session( 'sess-1', 'completed', 'TEST-0045' );
+		$this->assertSame( 'complete', $this->send( $this->body( 'PAID', 'TEST-0045', array( 'method' => 'QRIS', 'fee' => 420, 'paid_at' => '2026-12-16T01:00:00.000Z' ) ) )['body']['result'] );
+
+		$this->assertSame( 'replay', $this->processor->sync_sessions( 21, array( $paid ) )['reason'] );
+		$this->assertSame( array( 'completed' ), array_column( $this->order->get_state()['sessions'], 'status' ) );
+		$this->assertSame( 1, $this->paid_notes( 'TEST-0045' ) );
+	}
+
+	public function test_session_read_as_expired_is_acted_on_only_after_its_end_time_and_the_grace(): void {
+		// CoolPay says expired while the session's end time has not passed (or the grace has not): not stored, read again.
+		$this->assertNull( $this->processor->sync_sessions( 21, array( $this->session( 'sess-1', 'expired' ) ) ) );
+		$this->assertSame( 'pending', $this->order->state['status'] );
+		$this->assertSame( array( 'open' ), array_column( $this->order->get_state()['sessions'], 'status' ) );
+		$this->assertSame( array( 'sess-1' ), CoolPay_WC_Sessions::ids( CoolPay_WC_Sessions::to_read( $this->order->get_state()['sessions'], 'sandbox' ) ) );
+
+		$this->order->state['sessions'][0]['expires_at'] = time() - 60;
+		$this->assertNull( $this->processor->sync_sessions( 21, array( $this->session( 'sess-1', 'expired' ) ) ) );
+		$this->assertSame( 'pending', $this->order->state['status'] );
+		$this->assertSame( array( 'open' ), array_column( $this->order->get_state()['sessions'], 'status' ) );
+		$this->assertFalse( CoolPay_WC_Payment_State::may_auto_cancel( $this->order->get_state(), 'sandbox', time() + 999999 ), 'never read after the grace' );
+
+		// A late payment turns it into completed: the order is paid, and expired never overwrites completed.
+		$this->assertSame( 'complete', $this->processor->sync_sessions( 21, array( $this->session( 'sess-1', 'completed', 'TEST-0046' ) ) )['action'] );
+		$this->order->state['sessions'][0]['expires_at'] = time() - 300;
+		$this->assertNull( $this->processor->sync_sessions( 21, array( $this->session( 'sess-1', 'expired' ) ) ) );
+		$this->assertSame( array( 'completed' ), array_column( $this->order->get_state()['sessions'], 'status' ) );
+		$this->assertSame( 'processing', $this->order->state['status'] );
+	}
+
+	public function test_expired_read_past_the_grace_cancels(): void {
+		$this->order->state['sessions'][0]['expires_at'] = time() - CoolPay_WC_Sessions::GRACE - 1;
+		$this->assertSame( 'cancel', $this->processor->sync_sessions( 21, array( $this->session( 'sess-1', 'expired' ) ) )['action'] );
+		$this->assertSame( 'cancelled', $this->order->state['status'] );
+	}
+
+	public function test_live_session_of_a_store_now_in_test_mode_never_ends_by_its_clock(): void {
+		// The order was paid for in live mode (session L), then the store went back to test mode.
+		$this->order->add_session( 'sess-L', array( 'mode' => 'live', 'expires_at' => time() - 86400 ) );
+		$this->order->state['sessions'][0]['expires_at'] = time() - 300;
+
+		// Its test session expired: still not cancelled, by the check nor by an expired bill.
+		$this->assertNull( $this->processor->sync_sessions( 21, array( $this->session( 'sess-1', 'expired' ) ) ) );
+		$this->assertSame( 'session_open', $this->send( $this->body( 'EXPIRED', 'TEST-0047' ) )['body']['reason'] );
+		$this->assertSame( 'pending', $this->order->state['status'] );
+		$this->assertFalse( CoolPay_WC_Payment_State::may_auto_cancel( $this->order->get_state(), 'sandbox', time() ) );
+		// Nothing to read in test mode, but the order stays unsettled (checked again once the store is live).
+		$this->assertSame( array(), CoolPay_WC_Sessions::to_read( $this->order->get_state()['sessions'], 'sandbox' ) );
+		$this->assertTrue( CoolPay_WC_Sessions::any_unsettled( $this->order->get_state()['sessions'], 'sandbox', time() ) );
+	}
+
+	public function test_sandbox_session_of_a_live_store_ends_by_its_clock(): void {
+		$live = $this->processor( 'live' );
+		$this->order->state['sessions'][0]['expires_at'] = time() - 300;
+		$this->order->add_session( 'sess-L', array( 'mode' => 'live', 'expires_at' => time() - 300 ) );
+
+		$read = array( 'mode' => 'live' ) + $this->session( 'sess-L', 'expired' );
+		$this->assertSame( 'cancel', $live->sync_sessions( 21, array( $read ) )['action'] );
+		$this->assertSame( 'cancelled', $this->order->state['status'] );
 	}
 }

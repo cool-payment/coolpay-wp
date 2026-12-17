@@ -15,6 +15,15 @@ defined( 'ABSPATH' ) || exit;
  * A new session is created when the stored one has under 20 minutes left, but the bills of the older session stay
  * payable until its own `expires_at`. So every session counts: a payment on any of them pays the order, and the order
  * is cancelled only when all of them have ended. Pure: no WordPress calls.
+ *
+ * Real money is never cancelled on an assumption:
+ * - CoolPay turns an expired session into a completed one when a payment lands late, so a session counts as ended only
+ *   once its own end time plus GRACE has passed; a read that says `expired` before that is not stored (the session
+ *   stays `open` and is read again), so a stored `expired` is always a read made after the end time plus GRACE;
+ * - a session of the active mode is read; it counts as expired only when such a read said so;
+ * - a sandbox session of a store in live mode cannot be read with the live key: it counts as ended by its clock;
+ * - a live session of a store in test mode cannot be read either, and may hold real money: it never counts as ended
+ *   until the store is back in live mode and a read settles it (it needs no read meanwhile).
  */
 final class CoolPay_WC_Sessions {
 
@@ -24,6 +33,9 @@ final class CoolPay_WC_Sessions {
 	const OPEN      = 'open';
 	const COMPLETED = 'completed';
 	const EXPIRED   = 'expired';
+
+	/** Seconds after its end time before a session counts as ended (a late payment can still complete it). */
+	const GRACE = 120;
 
 	/**
 	 * A clean list from stored meta.
@@ -101,47 +113,94 @@ final class CoolPay_WC_Sessions {
 	}
 
 	/**
-	 * The list with new statuses from CoolPay reads (unknown IDs are left out).
+	 * The list with new statuses from CoolPay reads (unknown IDs are left out). `completed` is final and is never
+	 * overwritten; `expired` is written only over `open` (CoolPay turns an expired session into a completed one when a
+	 * payment lands late, never the other way round).
 	 *
-	 * @param array $sessions     Sessions.
+	 * @param array $sessions Sessions.
 	 * @param array $statuses Session ID => `open`|`completed`|`expired`.
 	 * @return array
 	 */
 	public static function with_statuses( array $sessions, array $statuses ) {
 		$sessions = self::normalize( $sessions );
 		foreach ( $sessions as $i => $session ) {
-			if ( isset( $statuses[ $session['id'] ] ) && in_array( $statuses[ $session['id'] ], array( self::OPEN, self::COMPLETED, self::EXPIRED ), true ) ) {
-				$sessions[ $i ]['status'] = $statuses[ $session['id'] ];
+			$new = $statuses[ $session['id'] ] ?? null;
+			if ( self::COMPLETED === $new || ( self::EXPIRED === $new && self::OPEN === $session['status'] ) ) {
+				$sessions[ $i ]['status'] = $new;
 			}
 		}
 		return $sessions;
 	}
 
 	/**
-	 * Whether a session has ended: CoolPay said so, or its expiry time has passed.
+	 * Whether a session's end time plus GRACE has passed (false when the end time is not known).
 	 *
 	 * @param array $session Session.
 	 * @param int   $now     Unix time.
 	 * @return bool
 	 */
-	public static function has_ended( array $session, $now ) {
-		return self::OPEN !== $session['status'] || ( $session['expires_at'] > 0 && $session['expires_at'] <= $now );
+	public static function past_end( array $session, $now ) {
+		return $session['expires_at'] > 0 && $session['expires_at'] + self::GRACE <= $now;
+	}
+
+	/**
+	 * Whether a read status may be stored now: `expired` only once the session's end time plus GRACE has passed (before
+	 * that, a late payment can still turn it into completed, so the session is read again).
+	 *
+	 * @param array  $session Stored session.
+	 * @param string $status  Read status.
+	 * @param int    $now     Unix time.
+	 * @return bool
+	 */
+	public static function may_store( array $session, $status, $now ) {
+		return self::EXPIRED !== $status || self::past_end( $session, $now );
+	}
+
+	/**
+	 * Whether the store can read a session now: only sessions of its active mode.
+	 *
+	 * @param array  $session Session.
+	 * @param string $mode    Active mode.
+	 * @return bool
+	 */
+	private static function readable( array $session, $mode ) {
+		return $session['mode'] === $mode;
+	}
+
+	/**
+	 * Whether a session has ended, from stored data only (the callback path): completed, or past its end time plus
+	 * GRACE. A live session of a store in test mode never ends by its clock (it cannot be read and may hold real money).
+	 *
+	 * @param array  $session Session.
+	 * @param string $mode    Active mode.
+	 * @param int    $now     Unix time.
+	 * @return bool
+	 */
+	public static function has_ended( array $session, $mode, $now ) {
+		if ( self::COMPLETED === $session['status'] ) {
+			return true;
+		}
+		if ( 'live' === $session['mode'] && 'live' !== $mode ) {
+			return false;
+		}
+		return self::past_end( $session, $now );
 	}
 
 	/**
 	 * Whether every session of the order has ended (from stored data only, no CoolPay call). False without sessions.
 	 *
-	 * @param array $sessions Sessions.
-	 * @param int   $now  Unix time.
+	 * @param array  $sessions Sessions.
+	 * @param string $mode     Active mode.
+	 * @param int    $now      Unix time.
 	 * @return bool
 	 */
-	public static function all_ended( array $sessions, $now ) {
+	public static function all_ended( array $sessions, $mode, $now ) {
 		$sessions = self::normalize( $sessions );
 		if ( array() === $sessions ) {
 			return false;
 		}
 		foreach ( $sessions as $session ) {
-			if ( ! self::has_ended( $session, $now ) ) {
+			if ( ! self::has_ended( $session, $mode, $now ) ) {
 				return false;
 			}
 		}
@@ -149,13 +208,13 @@ final class CoolPay_WC_Sessions {
 	}
 
 	/**
-	 * Whether the order can be cancelled after a status check: every session of the active mode was read as expired,
-	 * and every session of the other mode (which this key cannot read) has passed its expiry time. A session that
-	 * could not be read keeps the order open until the next check.
+	 * Whether the order can be cancelled after a status check: every session of the active mode was read as expired
+	 * and is past its end time plus GRACE, and every sandbox session of a live store is past its end time plus GRACE.
+	 * A live session of a store in test mode, a session that could not be read, and a completed session keep the order.
 	 *
 	 * @param array  $sessions Sessions.
-	 * @param string $mode Active mode.
-	 * @param int    $now  Unix time.
+	 * @param string $mode     Active mode.
+	 * @param int    $now      Unix time.
 	 * @return bool
 	 */
 	public static function all_expired( array $sessions, $mode, $now ) {
@@ -164,7 +223,10 @@ final class CoolPay_WC_Sessions {
 			return false;
 		}
 		foreach ( $sessions as $session ) {
-			if ( $session['mode'] === $mode ? self::EXPIRED !== $session['status'] : ! self::has_ended( $session, $now ) ) {
+			if ( self::COMPLETED === $session['status'] || ! self::has_ended( $session, $mode, $now ) ) {
+				return false;
+			}
+			if ( self::readable( $session, $mode ) && self::EXPIRED !== $session['status'] ) {
 				return false;
 			}
 		}
@@ -172,11 +234,11 @@ final class CoolPay_WC_Sessions {
 	}
 
 	/**
-	 * Sessions a status check should read: those of the active mode whose final status is not known yet. That is
-	 * every session that has not passed its expiry time, and an expired one until a read confirms how it ended.
+	 * Sessions a status check should read: those of the active mode whose final status is not known yet, that is
+	 * every open session (also one past its end time: only a read tells how it ended).
 	 *
 	 * @param array  $sessions Sessions.
-	 * @param string $mode Active mode.
+	 * @param string $mode     Active mode.
 	 * @return array
 	 */
 	public static function to_read( array $sessions, $mode ) {
@@ -184,39 +246,33 @@ final class CoolPay_WC_Sessions {
 			array_filter(
 				self::normalize( $sessions ),
 				function ( $session ) use ( $mode ) {
-					return $session['mode'] === $mode && self::OPEN === $session['status'];
+					return self::readable( $session, $mode ) && self::OPEN === $session['status'];
 				}
 			)
 		);
 	}
 
 	/**
-	 * Whether the order still needs status checks: a session of the active mode whose final status is not known yet,
-	 * or a session of the other mode (which this key cannot read) that has not passed its expiry time.
+	 * Whether the order still needs status checks: a session to read, a session not past its end time plus GRACE
+	 * (also a sandbox session of a live store), or a live session of a store in test mode that is not completed (it
+	 * needs no read now, but it keeps the order until the store is back in live mode).
 	 *
 	 * @param array  $sessions Sessions.
-	 * @param string $mode Active mode.
-	 * @param int    $now  Unix time.
+	 * @param string $mode     Active mode.
+	 * @param int    $now      Unix time.
 	 * @return bool
 	 */
 	public static function any_unsettled( array $sessions, $mode, $now ) {
+		if ( array() !== self::to_read( $sessions, $mode ) ) {
+			return true;
+		}
 		foreach ( self::normalize( $sessions ) as $session ) {
-			if ( $session['mode'] === $mode ? self::OPEN === $session['status'] : ! self::has_ended( $session, $now ) ) {
+			// Not ended yet: a stored `expired` still within the grace, or a session this store cannot read.
+			if ( self::COMPLETED !== $session['status'] && ! self::has_ended( $session, $mode, $now ) ) {
 				return true;
 			}
 		}
 		return false;
-	}
-
-	/**
-	 * The latest expiry time of all sessions (0 without sessions).
-	 *
-	 * @param array $sessions Sessions.
-	 * @return int
-	 */
-	public static function latest_expiry( array $sessions ) {
-		$times = array_column( self::normalize( $sessions ), 'expires_at' );
-		return array() === $times ? 0 : max( $times );
 	}
 
 	/**

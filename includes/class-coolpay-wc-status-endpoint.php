@@ -81,7 +81,8 @@ final class CoolPay_WC_Status_Endpoint {
 			return new WP_Error( 'coolpay_order_not_found', __( 'Order not found.', 'coolpay-for-woocommerce' ), array( 'status' => 404 ) );
 		}
 
-		if ( 'coolpay' === $order->get_payment_method() && $order->has_status( array( 'pending', 'failed' ) )
+		$awaiting = $order->has_status( array( 'pending', 'failed' ) ) || '' !== CoolPay_WC_Order_Adapter::unfinished_reference( $order );
+		if ( 'coolpay' === $order->get_payment_method() && $awaiting
 			&& '' !== (string) $order->get_meta( CoolPay_WC_Order_Adapter::META_SESSION_ID ) ) {
 			$throttle = 'coolpay_wc_check_' . $order_id;
 			if ( false === get_transient( $throttle ) ) {

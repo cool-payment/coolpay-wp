@@ -20,9 +20,9 @@ interface CoolPay_WC_Order_Interface {
 	public function get_id();
 
 	/**
-	 * The state for CoolPay_WC_Payment_State::decide(): status, paid, paid_reference, amount, currency (the order's
-	 * own currency), sessions (every CoolPay checkout session of the order, see CoolPay_WC_Sessions), processed,
-	 * live_payment_review.
+	 * The state for CoolPay_WC_Payment_State::decide(): status, paid (really paid in WooCommerce), paid_reference,
+	 * unfinished_reference (claimed but not marked paid yet), amount, currency (the order's own currency), sessions
+	 * (every CoolPay checkout session of the order, see CoolPay_WC_Sessions), processed, live_payment_review.
 	 *
 	 * @return array
 	 */
@@ -53,6 +53,13 @@ interface CoolPay_WC_Order_Interface {
 	 * @return bool Whether a note was added.
 	 */
 	public function note_ignored_live_payment( array $event, $reason );
+
+	/**
+	 * The claimed payment that WooCommerce has not marked paid yet, as an event to finish it, or null.
+	 *
+	 * @return array|null
+	 */
+	public function unfinished_payment();
 
 	/**
 	 * Applies a decision of CoolPay_WC_Payment_State::decide() for an event, and records the event key when the

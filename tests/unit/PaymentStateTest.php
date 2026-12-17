@@ -263,4 +263,63 @@ final class PaymentStateTest extends TestCase {
 	public function test_unknown_status_is_ignored(): void {
 		$this->assertDecision( 'ignore', 'unknown_status', CoolPay_WC_Payment_State::decide( $this->order(), $this->event( 'REFUNDED' ), self::CONFIG ) );
 	}
+
+	public function test_claimed_payment_not_marked_paid_is_resumed_never_a_replay(): void {
+		// The paid reference and the event key were saved, then WooCommerce's payment step failed.
+		$claimed = $this->order(
+			array(
+				'paid_reference'       => 'TEST-0007',
+				'unfinished_reference' => 'TEST-0007',
+				'processed'            => array( 'PAID:TEST-0007' ),
+			)
+		);
+		$decision = CoolPay_WC_Payment_State::decide( $claimed, $this->event( 'PAID' ), self::CONFIG );
+		$this->assertDecision( 'complete', 'resume', $decision );
+		$this->assertFalse( $decision['record'], 'the event key is saved already' );
+
+		// Another payment is a duplicate, and expired or failed bills never cancel it.
+		$this->assertDecision( 'duplicate', 'duplicate_payment', CoolPay_WC_Payment_State::decide( $claimed, $this->event( 'PAID', 'TEST-0008' ), self::CONFIG ) );
+		$this->assertDecision( 'note', 'late_after_paid', CoolPay_WC_Payment_State::decide( $claimed + array( 'session_ended' => true ), $this->event( 'EXPIRED', 'TEST-0009' ), self::CONFIG ) );
+		// A test payment never finishes it in a live store.
+		$this->assertDecision( 'ignore', 'mode_mismatch', CoolPay_WC_Payment_State::decide( $claimed, $this->event( 'PAID' ), array( 'mode' => 'live' ) + self::CONFIG ) );
+
+		// Fully applied: a plain replay.
+		$paid = array_replace( $claimed, array( 'paid' => true, 'unfinished_reference' => '', 'status' => 'processing' ) );
+		$this->assertDecision( 'ignore', 'replay', CoolPay_WC_Payment_State::decide( $paid, $this->event( 'PAID' ), self::CONFIG ) );
+	}
+
+	public function test_auto_cancel_follows_the_plugins_own_rule(): void {
+		$now   = 1800000000;
+		$ended = function ( $mode, $status, $ago = 600 ) use ( $now ) {
+			return array(
+				'id'         => 'sess-' . $mode . '-' . $status,
+				'mode'       => $mode,
+				'amount'     => 60000,
+				'expires_at' => $now - $ago,
+				'attempt'    => 1,
+				'status'     => $status,
+			);
+		};
+		$cancel = function ( array $overrides, $mode = 'sandbox' ) use ( $now ) {
+			return CoolPay_WC_Payment_State::may_auto_cancel( $this->order( $overrides ), $mode, $now );
+		};
+
+		// Every session read as expired, past its end time plus the grace: WooCommerce may cancel.
+		$this->assertTrue( $cancel( array( 'sessions' => array( $ended( 'sandbox', 'expired' ) ) ) ) );
+		$this->assertTrue( $cancel( array( 'sessions' => array() ) ), 'no CoolPay session: left to WooCommerce' );
+		// Past its end time but never read.
+		$this->assertFalse( $cancel( array( 'sessions' => array( $ended( 'sandbox', 'open' ) ) ) ) );
+		// Read as expired, but within the grace.
+		$this->assertFalse( $cancel( array( 'sessions' => array( $ended( 'sandbox', 'expired', 60 ) ) ) ) );
+		// A claimed payment that WooCommerce did not mark paid, or one that is paid.
+		$this->assertFalse( $cancel( array( 'sessions' => array( $ended( 'sandbox', 'expired' ) ), 'paid_reference' => 'TEST-0007', 'unfinished_reference' => 'TEST-0007' ) ) );
+		$this->assertFalse( $cancel( array( 'sessions' => array( $ended( 'sandbox', 'expired' ) ), 'paid_reference' => 'TEST-0007', 'paid' => true ) ) );
+		// A live payment waiting for staff.
+		$this->assertFalse( $cancel( array( 'sessions' => array( $ended( 'sandbox', 'expired' ) ), 'live_payment_review' => true ) ) );
+		// A live session while the store is in test mode: never ended by its clock.
+		$this->assertFalse( $cancel( array( 'sessions' => array( $ended( 'sandbox', 'expired' ), $ended( 'live', 'open', 86400 ) ) ) ) );
+		// A test session while the store is live: ended by its clock.
+		$this->assertTrue( $cancel( array( 'sessions' => array( $ended( 'sandbox', 'open' ), $ended( 'live', 'expired' ) ) ), 'live' ) );
+		$this->assertFalse( $cancel( array( 'sessions' => array( $ended( 'sandbox', 'open', 60 ), $ended( 'live', 'expired' ) ) ), 'live' ) );
+	}
 }
