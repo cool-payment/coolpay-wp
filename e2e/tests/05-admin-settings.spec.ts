@@ -95,7 +95,10 @@ test('a copy of the store at another address shows a warning until it is marked 
     await expect(notice(page)).toContainText('sesi pembayaran CoolPay pertamanya dibuat di https://toko-asli.example');
     await expect(notice(page)).toContainText('beri salinan ini awalan referensi pesanan sendiri atau akun CoolPay sendiri');
     await expect(notice(page)).toContainText('Tekan setelah salinan ini memakai awalan atau akun CoolPay sendiri, atau bila toko memang pindah ke alamat ini.');
-    // Saving the settings does not clear it: only the explicit confirmation does.
+    // Saving the settings does not clear it: only the explicit confirmation does. (WooCommerce enables the save
+    // button only after a field changed: the title is typed again with the same value.)
+    await page.locator('#woocommerce_coolpay_title').fill('Bayar dengan CoolPay');
+    await page.locator('#woocommerce_coolpay_title').press('Tab');
     await page.locator('button[name="save"]').click();
     await page.waitForLoadState('domcontentloaded');
     await expect(notice(page)).toBeVisible();

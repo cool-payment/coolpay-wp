@@ -232,9 +232,10 @@ test('forged, replayed and unknown callbacks change nothing', async ({ request, 
 
 test('a verified live payment that is not applied leaves one staff note, and that order is never cancelled', async ({ request }) => {
   const liveSecret = 'cp_live_whsec_' + randomBytes(24).toString('hex');
-  // An order with a live session while the store is in Mode uji, and an order whose only (test) session ended a minute ago.
+  // An order with a live session while the store is in Mode uji, and an order whose only (test) session ended five
+  // minutes ago (past its end time plus the 2-minute grace).
   const liveOrder = pendingFixture('live');
-  const testOrder = pendingFixture('sandbox', -60);
+  const testOrder = pendingFixture('sandbox', -300);
   fixtureIds.push(liveOrder, testOrder);
   const send = async (raw: string, signature: string) => {
     const r = await request.post(CALLBACK, { data: raw, headers: { ...json, 'x-coolpay-signature': signature } });
