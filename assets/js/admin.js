@@ -12,6 +12,22 @@
 
 	var button = document.getElementById( 'coolpay-wc-test-connection' );
 	var result = document.getElementById( 'coolpay-wc-test-result' );
+	var warnings = document.getElementById( 'coolpay-wc-test-warnings' );
+
+	// Warnings go on their own lines, in the warning style, apart from the (green) success line.
+	function showWarnings( list ) {
+		if ( ! warnings ) {
+			return;
+		}
+		warnings.textContent = '';
+		( list || [] ).forEach( function ( text ) {
+			var line = document.createElement( 'p' );
+			line.className = 'coolpay-wc-test-warning';
+			line.textContent = text;
+			warnings.appendChild( line );
+		} );
+	}
+
 	if ( button && result ) {
 		button.addEventListener( 'click', function () {
 			var modeField = document.getElementById( config.modeField );
@@ -26,6 +42,7 @@
 			button.disabled = true;
 			result.className = 'coolpay-wc-test-result is-busy';
 			result.textContent = strings.testing;
+			showWarnings( [] );
 
 			window
 				.fetch( config.ajaxUrl, { method: 'POST', credentials: 'same-origin', body: body } )
@@ -36,6 +53,7 @@
 					var ok = json && json.success;
 					result.className = 'coolpay-wc-test-result ' + ( ok ? 'is-ok' : 'is-error' );
 					result.textContent = ( json && json.data && json.data.message ) || strings.failed;
+					showWarnings( ok && json.data && Array.isArray( json.data.warnings ) ? json.data.warnings : [] );
 				} )
 				.catch( function () {
 					result.className = 'coolpay-wc-test-result is-error';

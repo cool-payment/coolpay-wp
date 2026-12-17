@@ -24,6 +24,9 @@ final class CoolPay_WC_Settings {
 	/** Option with the merchant codes learned from verified callbacks. */
 	const MERCHANT_CODES_OPTION = 'coolpay_wc_merchant_codes';
 
+	/** Option: the store address where the first CoolPay session was created (to notice a copied store). */
+	const SITE_URL_OPTION = 'coolpay_wc_site_url';
+
 	/** Any secret key, test or live (a key typed for "Test connection"). */
 	const SECRET_KEY_PATTERN = '/^cp_(test|live)_sk_[A-Za-z0-9_-]{16,256}$/';
 
@@ -204,6 +207,55 @@ final class CoolPay_WC_Settings {
 	public static function merchant_codes() {
 		$codes = get_option( self::MERCHANT_CODES_OPTION, array() );
 		return is_array( $codes ) ? $codes : array();
+	}
+
+	/**
+	 * Records the store address when the first CoolPay session is created (kept afterwards).
+	 */
+	public static function remember_site_url() {
+		if ( false === get_option( self::SITE_URL_OPTION, false ) ) {
+			add_option( self::SITE_URL_OPTION, home_url(), '', 'no' );
+		}
+	}
+
+	/**
+	 * Takes the current store address as the store's address (the store moved; it is not a copy).
+	 */
+	public static function accept_site_url() {
+		update_option( self::SITE_URL_OPTION, home_url(), 'no' );
+	}
+
+	/**
+	 * The address where this store created its first CoolPay session, when the store now runs at another address
+	 * (a staging copy, or a moved store); '' otherwise.
+	 *
+	 * @return string
+	 */
+	public static function first_site_url_elsewhere() {
+		$recorded = get_option( self::SITE_URL_OPTION, '' );
+		if ( ! is_string( $recorded ) || '' === $recorded ) {
+			return '';
+		}
+		return self::same_site( $recorded, home_url() ) ? '' : $recorded;
+	}
+
+	/**
+	 * Whether two store addresses are the same store: same host (and port) and path; http and https count as one.
+	 *
+	 * @param string $a Address.
+	 * @param string $b Address.
+	 * @return bool
+	 */
+	public static function same_site( $a, $b ) {
+		$key = static function ( $url ) {
+			$parts = wp_parse_url( trim( (string) $url ) );
+			if ( ! is_array( $parts ) || empty( $parts['host'] ) ) {
+				return strtolower( rtrim( trim( (string) $url ), '/' ) );
+			}
+			$port = isset( $parts['port'] ) ? ':' . (int) $parts['port'] : '';
+			return strtolower( $parts['host'] ) . $port . rtrim( (string) ( $parts['path'] ?? '' ), '/' );
+		};
+		return $key( $a ) === $key( $b );
 	}
 
 	/**

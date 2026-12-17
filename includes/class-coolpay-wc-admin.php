@@ -14,6 +14,9 @@ final class CoolPay_WC_Admin {
 
 	const AJAX_ACTION = 'coolpay_wc_test_connection';
 
+	/** admin-post action: the store moved to its current address (it is not a copy). */
+	const ACCEPT_SITE_URL_ACTION = 'coolpay_wc_accept_site_url';
+
 	/**
 	 * Registers the hooks.
 	 */
@@ -21,6 +24,7 @@ final class CoolPay_WC_Admin {
 		add_action( 'wp_ajax_' . self::AJAX_ACTION, array( __CLASS__, 'test_connection' ) );
 		add_action( 'admin_enqueue_scripts', array( __CLASS__, 'enqueue' ) );
 		add_action( 'admin_notices', array( __CLASS__, 'notices' ) );
+		add_action( 'admin_post_' . self::ACCEPT_SITE_URL_ACTION, array( __CLASS__, 'accept_site_url' ) );
 	}
 
 	/**
@@ -108,20 +112,36 @@ final class CoolPay_WC_Admin {
 			count( $names ),
 			implode( ', ', $names )
 		);
+		// The success line and the warnings are shown apart: a warning must not look like part of the success.
+		$warnings = array();
 		if ( CoolPay_WC_Settings::secret_mode( CoolPay_WC_Settings::callback_secret( $mode ) ) !== $mode ) {
-			$message .= ' ' . __( 'The callback secret of this mode is not saved yet: without it, payments cannot be confirmed.', 'coolpay-for-woocommerce' );
+			$warnings[] = __( 'The callback secret of this mode is not saved yet: without it, payments cannot be confirmed.', 'coolpay-for-woocommerce' );
 		}
 		$other = self::other_mode_warning( $mode );
 		if ( '' !== $other ) {
-			$message .= ' ' . $other;
+			$warnings[] = $other;
 		}
 		wp_send_json_success(
 			array(
-				'message' => $message,
-				'mode'    => $mode,
-				'count'   => count( $names ),
+				'message'  => $message,
+				'warnings' => $warnings,
+				'mode'     => $mode,
+				'count'    => count( $names ),
 			)
 		);
+	}
+
+	/**
+	 * admin-post: the store moved to its current address, so the copy warning stops.
+	 */
+	public static function accept_site_url() {
+		check_admin_referer( self::ACCEPT_SITE_URL_ACTION );
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
+			wp_die( esc_html__( 'You are not allowed to do this.', 'coolpay-for-woocommerce' ), 403 );
+		}
+		CoolPay_WC_Settings::accept_site_url();
+		wp_safe_redirect( admin_url( 'admin.php?page=wc-settings&tab=checkout&section=coolpay' ) );
+		exit;
 	}
 
 	/**
@@ -151,11 +171,16 @@ final class CoolPay_WC_Admin {
 	 * Warnings that keep CoolPay from showing at checkout, and configuration faults.
 	 */
 	public static function notices() {
-		if ( ! current_user_can( 'manage_woocommerce' ) || 'yes' !== CoolPay_WC_Settings::get( 'enabled', 'no' ) ) {
+		if ( ! current_user_can( 'manage_woocommerce' ) ) {
 			return;
 		}
 		$screen = function_exists( 'get_current_screen' ) ? get_current_screen() : null;
 		if ( ! self::is_settings_screen() && ! ( $screen && in_array( $screen->id, array( 'plugins', 'woocommerce_page_wc-settings' ), true ) ) ) {
+			return;
+		}
+		// Shown also while the payment method is hidden: callbacks and status checks keep running.
+		self::notice_copied_store();
+		if ( 'yes' !== CoolPay_WC_Settings::get( 'enabled', 'no' ) ) {
 			return;
 		}
 		$messages = array();
@@ -185,6 +210,29 @@ final class CoolPay_WC_Admin {
 		}
 		foreach ( $messages as $message ) {
 			printf( '<div class="notice notice-warning"><p>%s</p></div>', esc_html( $message ) );
+		}
+	}
+
+	/**
+	 * Warning when this store runs at another address than where its first CoolPay session was created: a copy
+	 * (staging) shares the reference prefix and keys of the original.
+	 */
+	private static function notice_copied_store() {
+		$first_url = CoolPay_WC_Settings::first_site_url_elsewhere();
+		if ( '' !== $first_url ) {
+			printf(
+				'<div class="notice notice-warning coolpay-wc-copy-notice"><p>%1$s</p><p><a class="button" href="%2$s">%3$s</a></p></div>',
+				esc_html(
+					sprintf(
+						/* translators: 1: current store address, 2: address where the first CoolPay payment session was created. */
+						__( 'This store now runs at %1$s, but its first CoolPay payment session was created at %2$s. If this is a copy of that store (for example a staging site), it uses the same order reference prefix and CoolPay keys as the original, so CoolPay payment statuses can reach the wrong store: give this copy its own order reference prefix or its own CoolPay account. If the store itself moved to this address, confirm it.', 'coolpay-for-woocommerce' ),
+						home_url(),
+						$first_url
+					)
+				),
+				esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=' . self::ACCEPT_SITE_URL_ACTION ), self::ACCEPT_SITE_URL_ACTION ) ),
+				esc_html__( 'The store moved to this address', 'coolpay-for-woocommerce' )
+			);
 		}
 	}
 }

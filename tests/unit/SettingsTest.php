@@ -65,4 +65,12 @@ final class SettingsTest extends TestCase {
 		$this->assertSame( 'cp_live_whsec_••••••••cret', CoolPay_WC_Settings::mask( 'cp_live_whsec_unit_test_live_secret' ) );
 		$this->assertSame( '', CoolPay_WC_Settings::mask( '' ) );
 	}
+
+	public function test_same_store_address_ignores_the_scheme_and_a_trailing_slash_only(): void {
+		$this->assertTrue( CoolPay_WC_Settings::same_site( 'https://toko.example/', 'http://TOKO.example' ) );
+		$this->assertTrue( CoolPay_WC_Settings::same_site( 'https://toko.example/shop', 'https://toko.example/shop/' ) );
+		$this->assertFalse( CoolPay_WC_Settings::same_site( 'https://toko.example', 'https://staging.toko.example' ) );
+		$this->assertFalse( CoolPay_WC_Settings::same_site( 'https://toko.example', 'https://toko.example/staging' ) );
+		$this->assertFalse( CoolPay_WC_Settings::same_site( 'http://localhost:8081', 'http://localhost:8082' ) );
+	}
 }

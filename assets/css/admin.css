@@ -26,3 +26,15 @@
 	color: #b32d2e;
 	font-weight: 600;
 }
+
+.coolpay-wc-test-warnings {
+	max-width: 48em;
+}
+
+.coolpay-wc-test-warning {
+	margin: 0.6em 0 0;
+	padding: 0.5em 0.75em;
+	border-left: 4px solid #dba617;
+	background: #fcf9e8;
+	color: #1d2327;
+}

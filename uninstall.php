@@ -10,6 +10,7 @@ defined( 'WP_UNINSTALL_PLUGIN' ) || exit;
 
 delete_option( 'woocommerce_coolpay_settings' );
 delete_option( 'coolpay_wc_merchant_codes' );
+delete_option( 'coolpay_wc_site_url' );
 delete_transient( 'coolpay_wc_poll_scheduled' );
 
 global $wpdb;
