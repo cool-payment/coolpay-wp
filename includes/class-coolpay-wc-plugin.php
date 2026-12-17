@@ -15,12 +15,30 @@ final class CoolPay_WC_Plugin {
 	/** Most sessions read from CoolPay in one customer request. */
 	const WEB_READS = 3;
 
-	/** Library classes whose file must be this plugin's own copy: the client and what the callback path uses. */
+	/**
+	 * Every class of the CoolPay PHP library this plugin names (kept complete by a unit test): each must come from
+	 * this plugin's own copy.
+	 */
 	const LIBRARY_CLASSES = array(
 		\CoolPay\Client::class,
 		\CoolPay\Webhook::class,
+		\CoolPay\Exception\ApiErrorException::class,
+		\CoolPay\Exception\AuthenticationException::class,
+		\CoolPay\Exception\ConflictException::class,
+		\CoolPay\Exception\CoolPayException::class,
+		\CoolPay\Exception\NetworkException::class,
+		\CoolPay\Exception\PermissionException::class,
+		\CoolPay\Exception\RateLimitException::class,
+		\CoolPay\Exception\ServerException::class,
 		\CoolPay\Exception\SignatureVerificationException::class,
 		\CoolPay\Exception\UnexpectedValueException::class,
+		\CoolPay\Exception\ValidationException::class,
+		\CoolPay\Http\Request::class,
+		\CoolPay\Http\Response::class,
+		\CoolPay\Http\TransportInterface::class,
+		\CoolPay\Util\CheckoutItems::class,
+		\CoolPay\Util\Money::class,
+		\CoolPay\Util\Phone::class,
 	);
 
 	/**
@@ -176,22 +194,32 @@ final class CoolPay_WC_Plugin {
 
 	/**
 	 * Warns when the CoolPay PHP library was loaded from another plugin (another copy, maybe another version):
-	 * this plugin then runs on that copy, or on a mix of both. The client and the classes the callback path depends
-	 * on are checked; an admin notice and an error log line name the other path.
+	 * this plugin then runs on that copy, or on a mix of both. Every library class the plugin names is checked; an
+	 * admin notice names the other path, and the error log gets one line per foreign class at most once an hour.
 	 */
 	private function check_library_source() {
-		$own = wp_normalize_path( COOLPAY_WC_DIR );
+		$own     = wp_normalize_path( COOLPAY_WC_DIR );
+		$foreign = array();
 		foreach ( self::LIBRARY_CLASSES as $class ) {
-			$file = class_exists( $class ) ? ( new ReflectionClass( $class ) )->getFileName() : false;
-			$file = false === $file ? '' : wp_normalize_path( $file );
-			if ( '' === $file || 0 === strpos( $file, $own ) ) {
-				continue;
+			$exists = class_exists( $class ) || interface_exists( $class );
+			$file   = $exists ? ( new ReflectionClass( $class ) )->getFileName() : false;
+			$file   = false === $file ? '' : wp_normalize_path( $file );
+			if ( '' !== $file && 0 !== strpos( $file, $own ) ) {
+				$foreign[ $class ] = $file;
 			}
-			if ( null === $this->foreign_library ) {
-				$this->foreign_library = $file;
-				add_action( 'admin_notices', array( $this, 'notice_foreign_library' ) );
-			}
-			$this->logger()->log( 'error', 'The CoolPay PHP library class ' . $class . ' was loaded from ' . $file . ', not from this plugin. CoolPay for WooCommerce runs on that copy; deactivate the other plugin that bundles it, or keep both up to date.' );
+		}
+		if ( array() === $foreign ) {
+			return;
+		}
+		$this->foreign_library = reset( $foreign );
+		add_action( 'admin_notices', array( $this, 'notice_foreign_library' ) );
+		$logged = 'coolpay_wc_foreign_library_' . md5( (string) wp_json_encode( $foreign ) );
+		if ( false !== get_transient( $logged ) ) {
+			return;
+		}
+		set_transient( $logged, 1, HOUR_IN_SECONDS );
+		foreach ( $foreign as $class => $file ) {
+			$this->logger()->log( 'error', 'The CoolPay PHP library class ' . $class . ' was loaded from ' . $file . ', not from this plugin. CoolPay for WooCommerce runs on that copy; deactivate the other plugin that bundles it, or keep both up to date. (Logged at most once an hour.)' );
 		}
 	}
 
