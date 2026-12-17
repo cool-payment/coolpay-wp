@@ -17,6 +17,10 @@
 # autoload files). The library repository may be at a later commit; the build stops only when it does not have the
 # pinned one.
 # To move to a newer library: update the pin, run `composer update coolpay-id/coolpay-php`, test, commit.
+#
+# The zip names the commit it was built from (the root reference in vendor/composer/installed.php equals
+# `git rev-parse HEAD`), so the build refuses a working tree with uncommitted or untracked changes. No file in the zip
+# may name the build root, the library path, a home directory (/home/) or /tmp/: the build fails on any hit.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -42,6 +46,15 @@ fi
 # Composer reads COMPOSER as the composer.json file name: never pass one on.
 unset COMPOSER
 SDK="${COOLPAY_PHP:-${ROOT}/../coolpay-php}"
+
+# Only a committed tree: the zip names its commit.
+git -C "${ROOT}" rev-parse --git-dir >/dev/null 2>&1 || { echo "${ROOT} is not a git repository: the zip must name its commit" >&2; exit 1; }
+if [[ -n "$(git -C "${ROOT}" status --porcelain --untracked-files=normal)" ]]; then
+  echo "The working tree is not clean; commit or stash first:" >&2
+  git -C "${ROOT}" status --short >&2
+  exit 1
+fi
+HEAD_COMMIT="$(git -C "${ROOT}" rev-parse HEAD)"
 
 VERSION="$(sed -n 's/^ \* Version:[[:space:]]*//p' "${ROOT}/${SLUG}.php" | head -1 | tr -d '\r')"
 [[ -n "${VERSION}" ]] || { echo "No Version in ${SLUG}.php" >&2; exit 1; }
@@ -77,6 +90,11 @@ echo "coolpay-php: ${PIN} (pinned; library repository HEAD $(git -C "${SDK}" rev
     --no-interaction --no-progress --prefer-dist --quiet
 )
 rm -f "${STAGE}/composer.lock" "${STAGE}/composer.json"
+
+# The zip names the commit it was built from: Composer records the root package's git commit in installed.php.
+BUILT_FROM="$("${PHP}" -r '$i = require $argv[1]; echo (string) ($i["root"]["reference"] ?? "");' "${STAGE}/vendor/composer/installed.php")"
+[[ "${BUILT_FROM}" == "${HEAD_COMMIT}" ]] \
+  || { echo "vendor/composer/installed.php names commit ${BUILT_FROM:-none}, but HEAD is ${HEAD_COMMIT}" >&2; exit 1; }
 
 # The library package in the zip must be exactly the pinned commit: every file, nothing more, nothing changed.
 PINNED_COPY="${BUILD}/coolpay-php-pinned"
@@ -131,5 +149,25 @@ find "${STAGE}" -name '.DS_Store' -delete
   $zip->close();
 ' "${STAGE}" "${ZIP}" "${SLUG}"
 
+# 4. Nothing in the zip may name the build machine: unpack it and search every file.
+UNPACKED="${BUILD}/unpacked"
+mkdir -p "${UNPACKED}"
+"${PHP}" -r '$zip = new ZipArchive(); if (true !== $zip->open($argv[1]) || ! $zip->extractTo($argv[2])) { exit(1); } $zip->close();' "${ZIP}" "${UNPACKED}"
+SDK_REAL="$(cd "${SDK}" && pwd -P)"
+ROOT_REAL="$(cd "${ROOT}" && pwd -P)"
+LEAKS=0
+for needle in "${ROOT}" "${ROOT_REAL}" "${SDK_REAL}" "/home/" "/tmp/"; do
+  hits="$(grep -rlF -- "${needle}" "${UNPACKED}" || true)"
+  if [[ -n "${hits}" ]]; then
+    echo "Files in the zip contain \"${needle}\":" >&2
+    sed "s#^${UNPACKED}/#  #" <<<"${hits}" >&2
+    LEAKS=1
+  fi
+done
+if [[ "${LEAKS}" -ne 0 ]]; then
+  rm -f "${ZIP}"
+  exit 1
+fi
+
 rm -rf "${BUILD}"
-echo "${ZIP} ($(du -h "${ZIP}" | cut -f1))"
+echo "${ZIP} ($(du -h "${ZIP}" | cut -f1)), built from ${HEAD_COMMIT}"
