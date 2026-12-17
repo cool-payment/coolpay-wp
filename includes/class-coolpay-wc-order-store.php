@@ -41,6 +41,13 @@ final class CoolPay_WC_Order_Store implements CoolPay_WC_Order_Store_Interface {
 	private $held = array();
 
 	/**
+	 * Whether the shutdown handler that releases held locks is registered.
+	 *
+	 * @var bool
+	 */
+	private $on_shutdown = false;
+
+	/**
 	 * Constructor.
 	 *
 	 * @param CoolPay_WC_Logger_Interface $logger Logger.
@@ -109,6 +116,7 @@ final class CoolPay_WC_Order_Store implements CoolPay_WC_Order_Store_Interface {
 		$got = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', $name, self::LOCK_WAIT ) );
 		if ( '1' === (string) $got ) {
 			$this->held[ $order_id ] = 'db';
+			$this->release_on_shutdown();
 			CoolPay_WC_Mail_Hold::start();
 			return true;
 		}
@@ -124,6 +132,7 @@ final class CoolPay_WC_Order_Store implements CoolPay_WC_Order_Store_Interface {
 			$token = time() . '.' . wp_rand();
 			if ( $this->insert_option_lock( $option, $token ) ) {
 				$this->held[ $order_id ] = 'option:' . $token;
+				$this->release_on_shutdown();
 				CoolPay_WC_Mail_Hold::start();
 				return true;
 			}
@@ -138,6 +147,31 @@ final class CoolPay_WC_Order_Store implements CoolPay_WC_Order_Store_Interface {
 			usleep( 200000 );
 		} while ( microtime( true ) < $deadline );
 		return false;
+	}
+
+	/**
+	 * Registers, once, a shutdown handler that releases the locks this request still holds (a fatal error or an
+	 * `exit` in another plugin skips the normal release), and with them sends the e-mails held under them.
+	 */
+	private function release_on_shutdown() {
+		if ( $this->on_shutdown ) {
+			return;
+		}
+		$this->on_shutdown = true;
+		register_shutdown_function( array( $this, 'release_all' ) );
+	}
+
+	/**
+	 * Releases every lock this request still holds (shutdown).
+	 */
+	public function release_all() {
+		foreach ( array_keys( $this->held ) as $order_id ) {
+			try {
+				$this->unlock( $order_id );
+			} catch ( Throwable $e ) {
+				$this->logger->log( 'error', sprintf( 'Order %d: releasing the lock at shutdown failed: %s', (int) $order_id, $e->getMessage() ) );
+			}
+		}
 	}
 
 	/**
