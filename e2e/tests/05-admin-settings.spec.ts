@@ -79,7 +79,7 @@ test('settings page: mode, both key pairs masked, callback URL shown, "Tes konek
   }
 });
 
-test('a copy of the store at another address shows a warning until the move is confirmed', async ({ browser }) => {
+test('a copy of the store at another address shows a warning until it is marked as checked', async ({ browser }) => {
   // The address recorded when the first payment session was created (by the earlier tests).
   const recorded = wp('eval', `echo (string) get_option('coolpay_wc_site_url', '');`);
   expect(recorded).toBe('http://localhost:8081');
@@ -94,13 +94,19 @@ test('a copy of the store at another address shows a warning until the move is c
     await expect(notice(page)).toBeVisible();
     await expect(notice(page)).toContainText('sesi pembayaran CoolPay pertamanya dibuat di https://toko-asli.example');
     await expect(notice(page)).toContainText('beri salinan ini awalan referensi pesanan sendiri atau akun CoolPay sendiri');
+    await expect(notice(page)).toContainText('Tekan setelah salinan ini memakai awalan atau akun CoolPay sendiri, atau bila toko memang pindah ke alamat ini.');
+    // Saving the settings does not clear it: only the explicit confirmation does.
+    await page.locator('button[name="save"]').click();
+    await page.waitForLoadState('domcontentloaded');
+    await expect(notice(page)).toBeVisible();
+    expect(wp('eval', `echo (string) get_option('coolpay_wc_site_url', '');`)).toBe('https://toko-asli.example');
     // Shown on the plugins page too, and CoolPay stays enabled: it is a warning only.
     await page.goto('/wp-admin/plugins.php');
     await expect(notice(page)).toBeVisible();
     expect(wp('eval', `echo WC()->payment_gateways()->payment_gateways()['coolpay']->is_available() ? 'shown' : 'hidden';`)).toBe('shown');
 
-    // The store really moved: confirming records the new address and the warning goes away.
-    await notice(page).getByRole('link', { name: 'Toko memang pindah ke alamat ini' }).click();
+    // Checked (own prefix or account, or the store really moved): the new address is recorded and the warning goes away.
+    await notice(page).getByRole('link', { name: 'Tandai sudah diperiksa' }).click();
     await page.waitForURL(/section=coolpay/);
     await expect(notice(page)).toHaveCount(0);
     expect(wp('eval', `echo (string) get_option('coolpay_wc_site_url', '');`)).toBe('http://localhost:8081');

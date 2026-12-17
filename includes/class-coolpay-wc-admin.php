@@ -215,23 +215,25 @@ final class CoolPay_WC_Admin {
 
 	/**
 	 * Warning when this store runs at another address than where its first CoolPay session was created: a copy
-	 * (staging) shares the reference prefix and keys of the original.
+	 * (staging) shares the reference prefix and keys of the original. Only the explicit confirmation clears it (saving
+	 * the settings does not); it covers both cases: the copy now has its own prefix or account, or the store moved.
 	 */
 	private static function notice_copied_store() {
 		$first_url = CoolPay_WC_Settings::first_site_url_elsewhere();
 		if ( '' !== $first_url ) {
 			printf(
-				'<div class="notice notice-warning coolpay-wc-copy-notice"><p>%1$s</p><p><a class="button" href="%2$s">%3$s</a></p></div>',
+				'<div class="notice notice-warning coolpay-wc-copy-notice"><p>%1$s</p><p><a class="button" href="%2$s">%3$s</a></p><p class="description">%4$s</p></div>',
 				esc_html(
 					sprintf(
 						/* translators: 1: current store address, 2: address where the first CoolPay payment session was created. */
-						__( 'This store now runs at %1$s, but its first CoolPay payment session was created at %2$s. If this is a copy of that store (for example a staging site), it uses the same order reference prefix and CoolPay keys as the original, so CoolPay payment statuses can reach the wrong store: give this copy its own order reference prefix or its own CoolPay account. If the store itself moved to this address, confirm it.', 'coolpay-for-woocommerce' ),
+						__( 'This store now runs at %1$s, but its first CoolPay payment session was created at %2$s. If this is a copy of that store (for example a staging site), it uses the same order reference prefix and CoolPay keys as the original, so CoolPay payment statuses can reach the wrong store: give this copy its own order reference prefix or its own CoolPay account.', 'coolpay-for-woocommerce' ),
 						home_url(),
 						$first_url
 					)
 				),
 				esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=' . self::ACCEPT_SITE_URL_ACTION ), self::ACCEPT_SITE_URL_ACTION ) ),
-				esc_html__( 'The store moved to this address', 'coolpay-for-woocommerce' )
+				esc_html__( 'Mark as checked', 'coolpay-for-woocommerce' ),
+				esc_html__( 'Press this after this copy uses its own prefix or CoolPay account, or when the store really moved to this address.', 'coolpay-for-woocommerce' )
 			);
 		}
 	}
