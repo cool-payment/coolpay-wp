@@ -211,7 +211,8 @@ final class CoolPay_WC_Session_Payload {
 			return null;
 		}
 		$rest = substr( $merchant_ref, strlen( $prefix ) );
-		if ( ! is_string( $rest ) || 1 !== preg_match( '/^[1-9]\d{0,18}$/', $rest ) ) {
+		// Digits only, to the very end (no trailing line break), compared case-sensitively with the prefix above.
+		if ( ! is_string( $rest ) || 1 !== preg_match( '/^[1-9][0-9]{0,18}\z/', $rest ) ) {
 			return null;
 		}
 		return (int) $rest;

@@ -70,7 +70,7 @@ final class CoolPay_WC_Order_Store implements CoolPay_WC_Order_Store_Interface {
 			array(
 				'type'       => 'shop_order',
 				'status'     => array_keys( wc_get_order_statuses() ),
-				'limit'      => 2,
+				'limit'      => 5,
 				'return'     => 'ids',
 				'meta_query' => array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- only for a callback whose prefix changed.
 					array(
@@ -80,12 +80,21 @@ final class CoolPay_WC_Order_Store implements CoolPay_WC_Order_Store_Interface {
 				),
 			)
 		);
-		return 1 === count( $ids ) ? (int) $ids[0] : null;
+		// The database may compare without case: keep only an exact (case-sensitive) match.
+		$exact = array();
+		foreach ( $ids as $id ) {
+			$order = wc_get_order( $id );
+			if ( $order instanceof WC_Order && $merchant_ref === (string) $order->get_meta( CoolPay_WC_Order_Adapter::META_MERCHANT_REF ) ) {
+				$exact[] = (int) $id;
+			}
+		}
+		return 1 === count( $exact ) ? $exact[0] : null;
 	}
 
 	/**
 	 * Takes the per-order lock: MySQL GET_LOCK, or a row in the options table when GET_LOCK is not available. With a
-	 * replicated database (HyperDB, LudicrousDB) the lock and every read after it go to the primary.
+	 * replicated database (HyperDB, LudicrousDB) the lock and every read after it go to the primary. While the lock
+	 * is held, WooCommerce e-mails are held back (see CoolPay_WC_Mail_Hold).
 	 *
 	 * @param int $order_id Order ID.
 	 * @return bool
@@ -100,6 +109,7 @@ final class CoolPay_WC_Order_Store implements CoolPay_WC_Order_Store_Interface {
 		$got = $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, %d)', $name, self::LOCK_WAIT ) );
 		if ( '1' === (string) $got ) {
 			$this->held[ $order_id ] = 'db';
+			CoolPay_WC_Mail_Hold::start();
 			return true;
 		}
 		if ( '0' === (string) $got ) {
@@ -114,6 +124,7 @@ final class CoolPay_WC_Order_Store implements CoolPay_WC_Order_Store_Interface {
 			$token = time() . '.' . wp_rand();
 			if ( $this->insert_option_lock( $option, $token ) ) {
 				$this->held[ $order_id ] = 'option:' . $token;
+				CoolPay_WC_Mail_Hold::start();
 				return true;
 			}
 			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- a lock, never cached.
@@ -181,6 +192,8 @@ final class CoolPay_WC_Order_Store implements CoolPay_WC_Order_Store_Interface {
 			$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s", self::option_lock_name( $order_id ), substr( $this->held[ $order_id ], 7 ) ) );
 		}
 		unset( $this->held[ $order_id ] );
+		// E-mails of what happened under the lock go out now, never while the lock is held.
+		CoolPay_WC_Mail_Hold::release();
 	}
 
 	/**

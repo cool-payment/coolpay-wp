@@ -361,6 +361,12 @@ final class SessionPayloadTest extends TestCase {
 		$this->assertNull( CoolPay_WC_Session_Payload::order_id_from_ref( 'SHOP-123', 'WC-' ) );
 		$this->assertNull( CoolPay_WC_Session_Payload::order_id_from_ref( 'WC-12a', 'WC-' ) );
 		$this->assertNull( CoolPay_WC_Session_Payload::order_id_from_ref( 'WC-0', 'WC-' ) );
+		// Exact: the prefix with its case, then digits to the very end.
+		$this->assertNull( CoolPay_WC_Session_Payload::order_id_from_ref( 'wc-123', 'WC-' ) );
+		$this->assertNull( CoolPay_WC_Session_Payload::order_id_from_ref( "WC-123\n", 'WC-' ) );
+		$this->assertNull( CoolPay_WC_Session_Payload::order_id_from_ref( 'WC-123 ', 'WC-' ) );
+		$this->assertNull( CoolPay_WC_Session_Payload::order_id_from_ref( 'WC- 123', 'WC-' ) );
+		$this->assertNull( CoolPay_WC_Session_Payload::order_id_from_ref( 'XWC-123', 'WC-' ) );
 		$this->assertSame( 'TOKO-1', CoolPay_WC_Session_Payload::clean_prefix( 'TOKO -1 ' ) );
 	}
 }
