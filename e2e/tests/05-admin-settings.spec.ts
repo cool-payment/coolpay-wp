@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { merchant, shot } from '../lib/env';
 import { adminContext } from '../lib/shop';
+import { wp, wpEvalWithEnv } from '../lib/wp';
 
 test('settings page: mode, both key pairs masked, callback URL shown, "Tes koneksi" succeeds', async ({ browser }) => {
   const context = await adminContext(browser);
@@ -42,7 +43,16 @@ test('settings page: mode, both key pairs masked, callback URL shown, "Tes konek
     await expect(result).toContainText('Terhubung ke CoolPay dalam mode uji');
     await expect(result).toContainText('metode pembayaran aktif');
     await expect(result).toContainText('QRIS');
-    await expect(result).toContainText('Callback secret mode live belum disimpan');
+    // The success line is green; the warning is on its own line, in the warning style.
+    await expect(result).toHaveClass(/is-ok/);
+    await expect(result).toHaveCSS('color', 'rgb(30, 122, 52)');
+    await expect(result).not.toContainText('Callback secret mode live belum disimpan');
+    const warning = page.locator('#coolpay-wc-test-warnings .coolpay-wc-test-warning');
+    await expect(warning).toHaveCount(1);
+    await expect(warning).toContainText('Callback secret mode live belum disimpan');
+    await expect(warning).toHaveCSS('border-left-color', 'rgb(219, 166, 23)');
+    const [resultBox, warningBox] = [await result.boundingBox(), await warning.boundingBox()];
+    expect(warningBox!.y).toBeGreaterThanOrEqual(resultBox!.y + resultBox!.height);
     await page.evaluate(() => window.scrollTo(0, 0));
     await page.screenshot({ path: shot('11-admin-settings-test-connection.png'), fullPage: true });
 
@@ -50,6 +60,8 @@ test('settings page: mode, both key pairs masked, callback URL shown, "Tes konek
     await secretInput.fill('cp_test_sk_thisKeyIsNotValid_0000');
     await page.locator('#coolpay-wc-test-connection').click();
     await expect(result).toContainText('CoolPay tidak mengenali secret key ini');
+    await expect(result).toHaveClass(/is-error/);
+    await expect(warning).toHaveCount(0);
     // A live key typed while Mode uji is selected is refused before calling CoolPay.
     await secretInput.fill('cp_live_sk_thisKeyIsNotValid_0000');
     await page.locator('#coolpay-wc-test-connection').click();
@@ -63,6 +75,37 @@ test('settings page: mode, both key pairs masked, callback URL shown, "Tes konek
     await expect(page.locator('#message.error, .notice-error').filter({ hasText: 'Awalan referensi pesanan tidak disimpan' })).toBeVisible();
     await expect(page.locator('#woocommerce_coolpay_merchant_ref_prefix')).toHaveValue('WC-');
   } finally {
+    await context.close();
+  }
+});
+
+test('a copy of the store at another address shows a warning until the move is confirmed', async ({ browser }) => {
+  // The address recorded when the first payment session was created (by the earlier tests).
+  const recorded = wp('eval', `echo (string) get_option('coolpay_wc_site_url', '');`);
+  expect(recorded).toBe('http://localhost:8081');
+  const notice = (page: import('@playwright/test').Page) =>
+    page.locator('.notice-warning').filter({ hasText: 'Toko ini sekarang berjalan di http://localhost:8081' });
+  const context = await adminContext(browser);
+  try {
+    // Pretend the first session was created by the original store, so this site is a copy of it.
+    wpEvalWithEnv(`update_option('coolpay_wc_site_url', getenv('COOLPAY_E2E_VALUE'), false);`, { COOLPAY_E2E_VALUE: 'https://toko-asli.example' });
+    const page = await context.newPage();
+    await page.goto('/wp-admin/admin.php?page=wc-settings&tab=checkout&section=coolpay');
+    await expect(notice(page)).toBeVisible();
+    await expect(notice(page)).toContainText('sesi pembayaran CoolPay pertamanya dibuat di https://toko-asli.example');
+    await expect(notice(page)).toContainText('beri salinan ini awalan referensi pesanan sendiri atau akun CoolPay sendiri');
+    // Shown on the plugins page too, and CoolPay stays enabled: it is a warning only.
+    await page.goto('/wp-admin/plugins.php');
+    await expect(notice(page)).toBeVisible();
+    expect(wp('eval', `echo WC()->payment_gateways()->payment_gateways()['coolpay']->is_available() ? 'shown' : 'hidden';`)).toBe('shown');
+
+    // The store really moved: confirming records the new address and the warning goes away.
+    await notice(page).getByRole('link', { name: 'Toko memang pindah ke alamat ini' }).click();
+    await page.waitForURL(/section=coolpay/);
+    await expect(notice(page)).toHaveCount(0);
+    expect(wp('eval', `echo (string) get_option('coolpay_wc_site_url', '');`)).toBe('http://localhost:8081');
+  } finally {
+    wpEvalWithEnv(`update_option('coolpay_wc_site_url', getenv('COOLPAY_E2E_VALUE'), false);`, { COOLPAY_E2E_VALUE: recorded });
     await context.close();
   }
 });

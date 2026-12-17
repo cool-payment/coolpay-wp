@@ -7,8 +7,8 @@ import { order } from '../lib/wp';
 /**
  * Bills that end without payment, set through the CoolPay sandbox:
  * - an expired bill while the payment session is still open keeps the order pending (the customer can pick another method);
- * - a failed bill fails the pending order;
- * - a later payment in the same session still wins: the failed order becomes processing.
+ * - a failed bill is only a note: the order stays pending (no "failed" status, no failed-order e-mail);
+ * - a later payment in the same session pays the order.
  */
 test('expired and failed bills, then a later payment in the same session', async ({ page, browser }) => {
   test.setTimeout(360_000);
@@ -28,29 +28,27 @@ test('expired and failed bills, then a later payment in the same session', async
     await expect.poll(() => order(id).notes.join('\n'), { timeout: 60_000 }).toContain(`Tagihan CoolPay ${first.ref} kedaluwarsa`);
     expect(order(id).status).toBe('pending');
 
-    // 2. The customer comes back and chooses BCA VA again; this bill fails: the order fails.
+    // 2. The customer comes back and chooses BCA VA again; this bill fails: only a note, the order stays pending.
     await page.goto(payUrl);
     popup = await waitForMethods(page);
     const secondVa = await chooseBcaVa(popup);
     const second = await transactionByVa(dashboard, secondVa);
     expect(second.ref).not.toBe(first.ref);
     await changeStatusInDashboard(admin, second.ref, 'Gagal');
-    await expect.poll(() => order(id).status, { timeout: 60_000 }).toBe('failed');
-    expect(order(id).notes.join('\n')).toContain(`Pembayaran CoolPay ${second.ref} gagal`);
+    await expect.poll(() => order(id).notes.join('\n'), { timeout: 60_000 }).toContain(
+      `Tagihan CoolPay ${second.ref} gagal. Pesanan tetap menunggu pembayaran: pelanggan dapat memilih metode lain sampai sesi pembayaran berakhir.`,
+    );
+    const afterFail = order(id);
+    expect(afterFail.status).toBe('pending');
+    // It never passed through "failed" either (that is what sends the failed-order e-mail).
+    expect(afterFail.notes.join('\n')).not.toMatch(/Gagal|failed/);
 
-    // The thank-you page of a failed order offers to pay again.
+    // The thank-you page of the order still waits for the payment.
     await page.goto(payUrl.replace(/order-pay\/(\d+)\/?\?/, 'order-received/$1/?'));
-    await expectThankYouStatus(page, 'failed');
-    await expect(page.getByRole('link', { name: 'Bayar lagi' })).toBeVisible();
+    await expectThankYouStatus(page, 'pending');
 
-    // 3. Pay again: same session, QRIS this time. The payment wins over the failed status.
-    await page.getByRole('link', { name: 'Bayar lagi' }).click();
-    if (!/order-pay\/\d+\/\?.*key=/.test(page.url()) || (await page.locator('#coolpay-wc-pay').count()) === 0) {
-      // "Pay again" leads to the pay-for-order form: choose CoolPay there.
-      await page.locator('#payment_method_coolpay').check({ force: true });
-      await page.locator('#place_order').click();
-      await page.waitForURL(/order-pay/);
-    }
+    // 3. Pay in the same session, QRIS this time: the order is paid.
+    await page.goto(payUrl);
     popup = await waitForMethodsOrRetry(page);
     const qr = await chooseQris(page, popup);
     const paidRef = await payInSimulator(admin, qr);

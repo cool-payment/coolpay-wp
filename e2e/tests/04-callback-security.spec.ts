@@ -34,7 +34,7 @@ function sign(raw: string, secret = merchant().COOLPAY_CALLBACK_SECRET): string 
  * itself is not created at CoolPay: only signed callbacks are sent for this order). CoolPay only changes an order
  * that has a session of the callback's mode and amount.
  */
-function pendingFixture(mode: 'sandbox' | 'live' = 'sandbox'): number {
+function pendingFixture(mode: 'sandbox' | 'live' = 'sandbox', expiresIn = 3600): number {
   return wpJson<{ id: number }>(`
     $o = wc_create_order();
     $o->add_product(wc_get_product(12), 1);
@@ -44,7 +44,7 @@ function pendingFixture(mode: 'sandbox' | 'live' = 'sandbox'): number {
     $o->save();
     $o->update_meta_data('_coolpay_merchant_ref', 'WC-' . $o->get_id());
     $o->update_meta_data('_coolpay_mode', '${mode}');
-    $o->update_meta_data('_coolpay_sessions', array(array('id' => 'cs_e2e_fixture_' . $o->get_id(), 'mode' => '${mode}', 'amount' => (int) $o->get_total(), 'expires_at' => time() + 3600, 'attempt' => 1, 'status' => 'open')));
+    $o->update_meta_data('_coolpay_sessions', array(array('id' => 'cs_e2e_fixture_' . $o->get_id(), 'mode' => '${mode}', 'amount' => (int) $o->get_total(), 'expires_at' => time() + ${Math.trunc(expiresIn)}, 'attempt' => 1, 'status' => 'open')));
     $o->save();
     echo wp_json_encode(array('id' => $o->get_id()));
   `).id;
@@ -146,7 +146,7 @@ test('forged, replayed and unknown callbacks change nothing', async ({ request, 
     const paidFor = (fields: Record<string, unknown>) =>
       body({ merchant_ref: `WC-${pendingId}`, amount, total_paid: amount, reference: 'TEST-9003', ...fields });
 
-    // Store in Mode uji. A live callback verified by the live secret: ignored.
+    // Store in Mode uji. A live callback verified by the live secret: ignored (with a staff note, checked below).
     const live = paidFor({ sandbox: false, reference: 'LIVE-9003' });
     expect(await send(live, sign(live, liveSecret))).toEqual({ status: 200, body: { result: 'ignored', reason: 'inactive_mode' } });
     // The sandbox flag disagrees with the secret that verified it: ignored.
@@ -179,7 +179,10 @@ test('forged, replayed and unknown callbacks change nothing', async ({ request, 
   const pendingEnd = order(pendingId);
   expect(pendingEnd.status).toBe('pending');
   expect(pendingEnd.transaction_id).toBe('');
-  expect(pendingEnd.notes).toEqual(pendingBefore.notes);
+  // Only the live payment left a note (it may be real money); the other ignored callbacks left nothing.
+  const added = pendingEnd.notes.filter((n) => !pendingBefore.notes.includes(n));
+  expect(added).toHaveLength(1);
+  expect(added[0]).toContain('LIVE-9003');
   const paidEnd = order(state.paidOrder);
   expect(paidEnd.status).toBe('processing');
   expect(paidEnd.notes).toEqual(paidBefore.notes);
@@ -227,27 +230,95 @@ test('forged, replayed and unknown callbacks change nothing', async ({ request, 
   }
 });
 
-test('a verified live payment ignored in test mode leaves a staff note on its order', async ({ request }) => {
+test('a verified live payment that is not applied leaves one staff note, and that order is never cancelled', async ({ request }) => {
   const liveSecret = 'cp_live_whsec_' + randomBytes(24).toString('hex');
-  const id = pendingFixture('live');
-  fixtureIds.push(id);
+  // An order with a live session while the store is in Mode uji, and an order whose only (test) session ended a minute ago.
+  const liveOrder = pendingFixture('live');
+  const testOrder = pendingFixture('sandbox', -60);
+  fixtureIds.push(liveOrder, testOrder);
+  const send = async (raw: string, signature: string) => {
+    const r = await request.post(CALLBACK, { data: raw, headers: { ...json, 'x-coolpay-signature': signature } });
+    return { status: r.status(), body: await r.json() };
+  };
   setGatewaySecret('live_callback_secret', liveSecret);
   try {
-    const amount = Number(order(id).total);
-    const live = body({ merchant_ref: `WC-${id}`, amount, total_paid: amount, reference: 'LIVE-9101', sandbox: false });
+    // 1. Store in Mode uji: not applied, one note even when CoolPay sends it again.
+    const amount = Number(order(liveOrder).total);
+    const live = body({ merchant_ref: `WC-${liveOrder}`, amount, total_paid: amount, reference: 'LIVE-9101', sandbox: false });
     for (let i = 0; i < 2; i++) {
-      const res = await request.post(CALLBACK, { data: live, headers: { ...json, 'x-coolpay-signature': sign(live, liveSecret) } });
-      expect(res.status()).toBe(200);
-      expect(await res.json()).toEqual({ result: 'ignored', reason: 'inactive_mode' });
+      expect(await send(live, sign(live, liveSecret))).toEqual({ status: 200, body: { result: 'ignored', reason: 'inactive_mode' } });
     }
+
+    // 2. Store in Live, but the order has no live session from this store: not applied, one note.
+    setGatewayOption('mode', 'live');
+    const amount2 = Number(order(testOrder).total);
+    const noLiveSession = body({ merchant_ref: `WC-${testOrder}`, amount: amount2, total_paid: amount2, reference: 'LIVE-9102', sandbox: false });
+    for (let i = 0; i < 2; i++) {
+      const answer = await send(noLiveSession, sign(noLiveSession, liveSecret));
+      expect(answer.status).toBe(200);
+      expect(answer.body).toMatchObject({ reason: 'mode_mismatch' });
+    }
+
+    // 3. Back in Mode uji, the test session of that order has ended and its bill expires: this would cancel the
+    // order, but a live payment for it waits for the staff, so it stays pending.
+    setGatewayOption('mode', 'sandbox');
+    const expired = body({ event: 'payment.expired', status: 'EXPIRED', paid_at: null, merchant_ref: `WC-${testOrder}`, amount: amount2, total_paid: amount2, reference: 'TEST-9103' });
+    expect(await send(expired, sign(expired))).toEqual({ status: 200, body: { result: 'note', reason: 'staff_review' } });
   } finally {
+    setGatewayOption('mode', 'sandbox');
     setGatewaySecret('live_callback_secret', '');
   }
-  const o = order(id);
-  expect(o.status).toBe('pending');
-  expect(o.transaction_id).toBe('');
-  // One note (the resend is not noted twice), naming the reference.
-  const notes = o.notes.filter((n) => n.includes('LIVE-9101'));
-  expect(notes.length).toBe(1);
-  expect(notes[0]).toContain('mode uji');
+
+  const first = order(liveOrder);
+  expect(first.status).toBe('pending');
+  expect(first.transaction_id).toBe('');
+  const firstNotes = first.notes.filter((n) => n.includes('LIVE-9101'));
+  expect(firstNotes).toHaveLength(1);
+  expect(firstNotes[0]).toContain('tetapi pembayaran itu tidak diproses: toko sedang dalam mode uji');
+  expect(firstNotes[0]).toContain('pesanan tidak akan dibatalkan otomatis');
+
+  const second = order(testOrder);
+  expect(second.status).toBe('pending');
+  expect(second.transaction_id).toBe('');
+  const secondNotes = second.notes.filter((n) => n.includes('LIVE-9102'));
+  expect(secondNotes).toHaveLength(1);
+  expect(secondNotes[0]).toContain('pesanan ini tidak punya sesi pembayaran CoolPay live dari toko ini');
+  expect(second.notes.join('\n')).toContain('menunggu pemeriksaan Anda');
+});
+
+test('payment link and open payment callbacks, and references that are not exact, never touch an order', async ({ request }) => {
+  const id = pendingFixture();
+  fixtureIds.push(id);
+  const before = order(id);
+  const amount = Number(before.total);
+  const ignoredNote = 'it is for a payment link or an open payment code, not for a checkout session of this store';
+  const logBefore = coolpayLog(ignoredNote).length;
+  const cases: Array<[Record<string, unknown>, string]> = [
+    // Same account, same merchant_ref, but paid through a payment link or an open payment code.
+    [{ payment_link_id: 'pl_e2e_9201', payment_link_code: 'E2E9201' }, 'not_checkout'],
+    [{ payment_type: 'open', parent_reference: 'OPEN-E2E-9201' }, 'not_checkout'],
+    // merchant_ref must be the prefix (same case) followed by digits only.
+    [{ merchant_ref: `wc-${id}` }, 'unknown_order'],
+    [{ merchant_ref: `WC-${id}\n` }, 'unknown_order'],
+    [{ merchant_ref: ` WC-${id}` }, 'unknown_order'],
+    [{ merchant_ref: `WC-${id} ` }, 'unknown_order'],
+    [{ merchant_ref: `WC-0${id}` }, 'unknown_order'],
+  ];
+  for (const [fields, reason] of cases) {
+    const raw = body({ merchant_ref: `WC-${id}`, amount, total_paid: amount, reference: 'TEST-9201', ...fields });
+    const res = await request.post(CALLBACK, { data: raw, headers: { ...json, 'x-coolpay-signature': sign(raw) } });
+    expect(res.status()).toBe(200);
+    expect(await res.json()).toEqual({ result: 'ignored', reason });
+  }
+  expect(coolpayLog(ignoredNote).length).toBe(logBefore + 2);
+  const after = order(id);
+  expect(after.status).toBe('pending');
+  expect(after.transaction_id).toBe('');
+  expect(after.notes).toEqual(before.notes);
+
+  // The exact reference still pays it (the same reference was never recorded above).
+  const exact = body({ merchant_ref: `WC-${id}`, amount, total_paid: amount, reference: 'TEST-9201' });
+  const res = await request.post(CALLBACK, { data: exact, headers: { ...json, 'x-coolpay-signature': sign(exact) } });
+  expect(await res.json()).toEqual({ result: 'complete', reason: 'paid' });
+  expect(order(id).status).toBe('processing');
 });
