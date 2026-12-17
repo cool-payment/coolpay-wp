@@ -156,7 +156,7 @@ Uji end-to-end (Playwright) ada di folder `e2e/` dan berjalan terhadap situs Wor
 
 ```bash
 cd e2e && npm ci
-npx playwright test        # berurutan, satu worker; sekitar 13 menit karena menunggu sesi 10 menit kedaluwarsa
+npx playwright test        # berurutan, satu worker; sekitar 15 menit karena menunggu sesi 10 menit kedaluwarsa ditambah 2 menit tenggang
 ```
 
 Login ke wp-admin dan ke dashboard CoolPay dilakukan sekali di `e2e/global-setup.ts`, di luar trace tes. Sesinya disimpan di `e2e/.auth/` (mode 600, tidak masuk git), jadi tidak ada tes yang mengetik kata sandi.
