@@ -71,6 +71,26 @@ final class CoolPay_WC_Sessions {
 	}
 
 	/**
+	 * The list with the order's current session (the one whose token the customer got) added when it is missing,
+	 * as an open session. A current session that is not in the list is never treated as ended: it is read like any
+	 * other open session, and the order is cancelled only after CoolPay says it expired.
+	 *
+	 * @param array $sessions Sessions.
+	 * @param array $current  `id`, `mode`, `amount`, `expires_at`, `attempt` of the current session (`id` '' for none).
+	 * @return array
+	 */
+	public static function with_current( array $sessions, array $current ) {
+		$sessions = self::normalize( $sessions );
+		$id       = (string) ( $current['id'] ?? '' );
+		if ( '' === $id || in_array( $id, array_column( $sessions, 'id' ), true ) ) {
+			return $sessions;
+		}
+		$current['status'] = self::OPEN;
+		$sessions[]        = $current;
+		return self::normalize( $sessions );
+	}
+
+	/**
 	 * The session IDs.
 	 *
 	 * @param array $sessions Sessions.

@@ -21,7 +21,8 @@ interface CoolPay_WC_Order_Interface {
 
 	/**
 	 * The state for CoolPay_WC_Payment_State::decide(): status, paid, paid_reference, amount, currency (the order's
-	 * own currency), sessions (every CoolPay checkout session of the order, see CoolPay_WC_Sessions), processed.
+	 * own currency), sessions (every CoolPay checkout session of the order, see CoolPay_WC_Sessions), processed,
+	 * live_payment_review.
 	 *
 	 * @return array
 	 */
@@ -35,13 +36,23 @@ interface CoolPay_WC_Order_Interface {
 	public function update_session_statuses( array $statuses );
 
 	/**
-	 * Adds a staff-only note for a verified live payment that was ignored because the store is in test mode,
-	 * once per payment reference.
+	 * Stores a new checkout session as the order's current session and adds it to the session list (called under the
+	 * order lock, on a freshly loaded order).
 	 *
-	 * @param array $event Callback body.
+	 * @param array $session `id`, `mode`, `amount`, `expires_at`, `attempt`.
+	 * @param array $details `token`, `hash`, `merchant_ref`.
+	 */
+	public function record_session( array $session, array $details );
+
+	/**
+	 * Adds a staff-only note for a verified live payment that was not applied to this order, once per payment
+	 * reference. The status is not changed, and the order is not cancelled automatically afterwards.
+	 *
+	 * @param array  $event  Callback body.
+	 * @param string $reason `inactive_mode`, `no_session`, `mode_mismatch`, or `stale_session`.
 	 * @return bool Whether a note was added.
 	 */
-	public function note_ignored_live_payment( array $event );
+	public function note_ignored_live_payment( array $event, $reason );
 
 	/**
 	 * Applies a decision of CoolPay_WC_Payment_State::decide() for an event, and records the event key when the

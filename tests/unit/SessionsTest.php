@@ -102,4 +102,28 @@ final class SessionsTest extends TestCase {
 		$this->assertSame( self::NOW + 900, CoolPay_WC_Sessions::latest_expiry( $list ) );
 		$this->assertSame( 0, CoolPay_WC_Sessions::latest_expiry( array() ) );
 	}
+
+	public function test_current_session_missing_from_the_list_counts_as_open(): void {
+		$list    = array( $this->session( 'A', 'sandbox', -60, 'expired' ) );
+		$current = array(
+			'id'         => 'B',
+			'mode'       => 'sandbox',
+			'amount'     => 60000,
+			'expires_at' => self::NOW + 86400,
+			'attempt'    => 2,
+		);
+		$this->assertTrue( CoolPay_WC_Sessions::all_expired( $list, 'sandbox', self::NOW ) );
+
+		$merged = CoolPay_WC_Sessions::with_current( $list, $current );
+		$this->assertSame( array( 'A', 'B' ), CoolPay_WC_Sessions::ids( $merged ) );
+		$this->assertSame( 'open', $merged[1]['status'] );
+		$this->assertFalse( CoolPay_WC_Sessions::all_expired( $merged, 'sandbox', self::NOW ) );
+		$this->assertFalse( CoolPay_WC_Sessions::all_ended( $merged, self::NOW ) );
+		$this->assertTrue( CoolPay_WC_Sessions::any_unsettled( $merged, 'sandbox', self::NOW ) );
+		$this->assertSame( array( 'B' ), CoolPay_WC_Sessions::ids( CoolPay_WC_Sessions::to_read( $merged, 'sandbox' ) ) );
+
+		// Already in the list (with its read status), or no current session: the list as it is.
+		$this->assertSame( $merged, CoolPay_WC_Sessions::with_current( $merged, $current ) );
+		$this->assertSame( $list, CoolPay_WC_Sessions::with_current( $list, array( 'id' => '' ) ) );
+	}
 }

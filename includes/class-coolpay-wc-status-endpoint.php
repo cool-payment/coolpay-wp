@@ -9,7 +9,7 @@ defined( 'ABSPATH' ) || exit;
 
 /**
  * `GET /wp-json/coolpay/v1/order-status?order_id=<id>&key=<order key>`: the payment status of one order. The
- * order key is the credential (the same key WooCommerce puts in the thank-you URL). While the order is pending,
+ * order key is the credential (the same key WooCommerce puts in the thank-you URL). While the order awaits payment,
  * the endpoint asks CoolPay for the session status at most once every 10 seconds per order, so the page also
  * turns paid when the callback cannot reach the store.
  */
@@ -81,7 +81,7 @@ final class CoolPay_WC_Status_Endpoint {
 			return new WP_Error( 'coolpay_order_not_found', __( 'Order not found.', 'coolpay-for-woocommerce' ), array( 'status' => 404 ) );
 		}
 
-		if ( 'coolpay' === $order->get_payment_method() && $order->has_status( 'pending' )
+		if ( 'coolpay' === $order->get_payment_method() && $order->has_status( array( 'pending', 'failed' ) )
 			&& '' !== (string) $order->get_meta( CoolPay_WC_Order_Adapter::META_SESSION_ID ) ) {
 			$throttle = 'coolpay_wc_check_' . $order_id;
 			if ( false === get_transient( $throttle ) ) {

@@ -259,10 +259,16 @@ final class PaymentProcessorTest extends TestCase {
 		$this->assertFalse( $this->order->state['paid'] );
 	}
 
-	public function test_failed_callback_fails_a_pending_order(): void {
+	public function test_failed_bill_is_only_a_note_and_the_order_stays_payable(): void {
+		// One bill failed: the customer can choose another method in the same session.
 		$result = $this->send( $this->body( 'FAILED' ) );
-		$this->assertSame( 'fail', $result['body']['result'] );
-		$this->assertSame( 'failed', $this->order->state['status'] );
+		$this->assertSame( 'note', $result['body']['result'] );
+		$this->assertSame( 'bill_failed', $result['body']['reason'] );
+		$this->assertSame( 'pending', $this->order->state['status'] );
+		$this->assertSame( array( 'bill_failed' ), $this->order->notes );
+
+		// The payment that follows on the same session completes the order.
+		$this->assertSame( 'complete', $this->send( $this->body( 'PAID', 'TEST-0008' ) )['body']['result'] );
 	}
 
 	public function test_expired_bill_keeps_the_order_pending_while_any_session_is_open(): void {
@@ -298,6 +304,7 @@ final class PaymentProcessorTest extends TestCase {
 
 	public function test_callback_on_an_order_without_a_session_of_this_site_changes_nothing(): void {
 		$this->order->state['sessions'] = array();
+		$this->order->current           = null;
 		foreach ( array( 'PAID', 'FAILED', 'EXPIRED' ) as $status ) {
 			$result = $this->send( $this->body( $status ) );
 			$this->assertSame( 'ignore', $result['body']['result'] );
@@ -346,16 +353,16 @@ final class PaymentProcessorTest extends TestCase {
 	}
 
 	public function test_live_callback_is_ignored_while_the_store_is_in_test_mode(): void {
-		// The order has only a test session: nothing to tell the staff, nothing changes.
+		// The order has only a test session; the live payment is not applied, but staff must see it.
 		$body   = $this->body( 'PAID', 'LIVE-0001', array( 'sandbox' => false ) );
 		$result = $this->processor->handle_callback( 'POST', $body, Webhook::computeSignature( $body, self::LIVE_SECRET ) );
 
 		$this->assertSame( 200, $result['status'] );
 		$this->assertSame( 'inactive_mode', $result['body']['reason'] );
 		$this->assertSame( array(), $this->order->applied );
-		$this->assertSame( array(), $this->order->notes );
-		$this->assertNotContains( 'lock:21', $this->store->calls );
+		$this->assertSame( array( 'ignored live LIVE-0001 60000 inactive_mode' ), $this->order->notes );
 		$this->assertSame( 'pending', $this->order->state['status'] );
+		$this->assertFalse( $this->order->state['paid'] );
 	}
 
 	public function test_live_payment_ignored_in_test_mode_leaves_a_staff_note_once(): void {
@@ -368,10 +375,70 @@ final class PaymentProcessorTest extends TestCase {
 
 		$this->assertSame( 'inactive_mode', $first['body']['reason'] );
 		$this->assertSame( 'inactive_mode', $second['body']['reason'] );
-		$this->assertSame( array( 'ignored live LIVE-0009 60000' ), $order->notes );
+		$this->assertSame( array( 'ignored live LIVE-0009 60000 inactive_mode' ), $order->notes );
 		$this->assertSame( array(), $order->applied, 'the order itself is not changed' );
 		$this->assertFalse( $order->state['paid'] );
-		$this->assertNotContains( 'lock:22', $this->store->calls );
+		$this->assertContains( 'lock:22', $this->store->calls, 'the note is written under the order lock' );
+		$this->assertSame( array(), $this->store->held );
+	}
+
+	public function test_live_payment_note_waits_for_a_busy_order_instead_of_being_lost(): void {
+		$this->store->lock_available = false;
+		$body                        = $this->body( 'PAID', 'LIVE-0011', array( 'sandbox' => false ) );
+		$result                      = $this->processor->handle_callback( 'POST', $body, Webhook::computeSignature( $body, self::LIVE_SECRET ) );
+
+		$this->assertSame( 503, $result['status'] );
+		$this->assertSame( array(), $this->order->notes );
+	}
+
+	public function test_live_payment_a_live_store_cannot_apply_leaves_a_staff_note_once(): void {
+		$live = $this->processor( 'live' );
+
+		// The order has only a test session of this store.
+		$body = $this->body( 'PAID', 'LIVE-0012', array( 'sandbox' => false ) );
+		$sig  = Webhook::computeSignature( $body, self::LIVE_SECRET );
+		$this->assertSame( 'mode_mismatch', $live->handle_callback( 'POST', $body, $sig )['body']['reason'] );
+		$this->assertSame( 'mode_mismatch', $live->handle_callback( 'POST', $body, $sig )['body']['reason'] );
+		$this->assertSame( array( 'ignored live LIVE-0012 60000 mode_mismatch' ), $this->order->notes );
+
+		// An order without any session of this store.
+		$bare          = $this->store->add( new FakeOrder( 23, 60000, 'pending', null ), 'WC-23' );
+		$body          = $this->body( 'PAID', 'LIVE-0013', array( 'sandbox' => false, 'merchant_ref' => 'WC-23' ) );
+		$this->assertSame( 'no_session', $live->handle_callback( 'POST', $body, Webhook::computeSignature( $body, self::LIVE_SECRET ) )['body']['reason'] );
+		$this->assertSame( array( 'ignored live LIVE-0013 60000 no_session' ), $bare->notes );
+
+		foreach ( array( $this->order, $bare ) as $order ) {
+			$this->assertSame( 'pending', $order->state['status'] );
+			$this->assertFalse( $order->state['paid'] );
+			$this->assertSame( array(), $order->applied );
+		}
+	}
+
+	public function test_order_with_a_live_payment_waiting_for_staff_is_never_cancelled(): void {
+		$live = $this->processor( 'live' );
+		$body = $this->body( 'PAID', 'LIVE-0014', array( 'sandbox' => false ) );
+		$live->handle_callback( 'POST', $body, Webhook::computeSignature( $body, self::LIVE_SECRET ) );
+
+		// Later every session ends, and the store is back in test mode.
+		$this->order->state['sessions'][0]['expires_at'] = time() - 60;
+		$expired = $this->send( $this->body( 'EXPIRED', 'TEST-0015' ) );
+		$this->assertSame( 'staff_review', $expired['body']['reason'] );
+		$this->assertSame( 'staff_review', $this->processor->sync_sessions( 21, array( $this->session( 'sess-1', 'expired' ) ) )['reason'] );
+		$this->assertSame( 'pending', $this->order->state['status'] );
+	}
+
+	public function test_payment_link_and_open_payment_callbacks_are_never_applied(): void {
+		$bodies = array(
+			$this->body( 'PAID', 'TEST-0020', array( 'payment_link_id' => 'pl_123', 'payment_link_code' => 'ABC' ) ),
+			$this->body( 'PAID', 'TEST-0021', array( 'payment_type' => 'open', 'parent_reference' => 'OPEN-1' ) ),
+			$this->body( 'PAID', 'TEST-0022', array( 'payment_type' => 'OPEN' ) ),
+		);
+		foreach ( $bodies as $body ) {
+			$this->assertIgnoredWithoutTouchingTheOrder( $this->send( $body ), 'not_checkout' );
+		}
+		// Also a live one: it is not for an order of this store, so no staff note either.
+		$live = $this->body( 'PAID', 'LIVE-0023', array( 'sandbox' => false, 'payment_link_id' => 'pl_9' ) );
+		$this->assertIgnoredWithoutTouchingTheOrder( $this->processor( 'live' )->handle_callback( 'POST', $live, Webhook::computeSignature( $live, self::LIVE_SECRET ) ), 'not_checkout' );
 	}
 
 	public function test_sandbox_callbacks_ignored_in_live_mode_and_live_failures_are_log_only(): void {
@@ -610,5 +677,115 @@ final class PaymentProcessorTest extends TestCase {
 
 	public function test_order_lock_waits_at_most_three_seconds(): void {
 		$this->assertLessThanOrEqual( 3, CoolPay_WC_Order_Store::LOCK_WAIT );
+	}
+
+	/**
+	 * A new session as ensure() stores it after creating it at CoolPay.
+	 *
+	 * @param string $id Session ID.
+	 * @return array
+	 */
+	private function new_session( $id ) {
+		return array(
+			'id'         => $id,
+			'mode'       => 'sandbox',
+			'amount'     => 60000,
+			'expires_at' => time() + 86400,
+			'attempt'    => 2,
+		);
+	}
+
+	public function test_new_session_is_stored_under_the_order_lock_on_the_fresh_order(): void {
+		$result = $this->processor->store_session( 21, $this->new_session( 'sess-B' ), array( 'token' => 'tok-B', 'hash' => 'h', 'merchant_ref' => 'WC-21' ) );
+
+		$this->assertSame( array( 'payable' => true, 'status' => 'pending' ), $result );
+		$this->assertSame( array( 'lock:21', 'load:21', 'unlock:21' ), $this->store->calls );
+		$this->assertSame( array( 'sess-1', 'sess-B' ), CoolPay_WC_Sessions::ids( $this->order->get_state()['sessions'] ) );
+		$this->assertSame( 'sess-B', $this->order->current['id'] );
+	}
+
+	public function test_session_check_before_a_new_session_is_stored_keeps_the_new_session(): void {
+		// Session A has ended; a status check takes the lock first and cancels the order (it knows only A).
+		$this->order->state['sessions'][0]['expires_at'] = time() - 60;
+		$this->assertSame( 'cancel', $this->processor->sync_sessions( 21, array( $this->session( 'sess-1', 'expired' ) ) )['action'] );
+
+		// Then the reload that created session B stores it: B is kept, and no payment window opens.
+		$result = $this->processor->store_session( 21, $this->new_session( 'sess-B' ), array( 'token' => 'tok-B', 'hash' => 'h', 'merchant_ref' => 'WC-21' ) );
+		$this->assertSame( array( 'payable' => false, 'status' => 'cancelled' ), $result );
+		$sessions = $this->order->get_state()['sessions'];
+		$this->assertSame( array( 'sess-1', 'sess-B' ), CoolPay_WC_Sessions::ids( $sessions ) );
+		$this->assertSame( array( 'expired', 'open' ), array_column( $sessions, 'status' ) );
+		// B is still read by the fallback check, so a payment on it would still pay the (cancelled) order.
+		$this->assertSame( array( 'sess-B' ), CoolPay_WC_Sessions::ids( CoolPay_WC_Sessions::to_read( $sessions, 'sandbox' ) ) );
+		$this->assertSame( 'complete', $this->processor->sync_sessions( 21, array( $this->session( 'sess-B', 'completed', 'TEST-0030' ) ) )['action'] );
+	}
+
+	public function test_new_session_stored_before_a_session_check_is_never_cancelled_by_it(): void {
+		$this->order->state['sessions'][0]['expires_at'] = time() - 60;
+		$this->assertTrue( $this->processor->store_session( 21, $this->new_session( 'sess-B' ), array( 'token' => 'tok-B', 'hash' => 'h', 'merchant_ref' => 'WC-21' ) )['payable'] );
+
+		// The status check read only A (it started before B existed): A expired, but B is open.
+		$this->assertNull( $this->processor->sync_sessions( 21, array( $this->session( 'sess-1', 'expired' ) ) ) );
+		$this->assertSame( 'pending', $this->order->state['status'] );
+		$this->assertSame( array( 'expired', 'open' ), array_column( $this->order->get_state()['sessions'], 'status' ) );
+	}
+
+	public function test_new_session_is_not_stored_while_the_order_is_locked(): void {
+		$this->store->lock_available = false;
+		$this->assertNull( $this->processor->store_session( 21, $this->new_session( 'sess-B' ), array( 'token' => 'tok-B', 'hash' => 'h', 'merchant_ref' => 'WC-21' ) ) );
+		$this->assertSame( array( 'sess-1' ), CoolPay_WC_Sessions::ids( $this->order->get_state()['sessions'] ) );
+		$this->assertSame( array(), $this->order->tokens );
+	}
+
+	public function test_current_session_missing_from_the_list_is_never_treated_as_ended(): void {
+		// The state the race used to leave: the list has only A (expired), the current session is B.
+		$this->order->state['sessions'][0]['status'] = 'expired';
+		$this->order->current                        = $this->new_session( 'sess-B' );
+
+		$this->assertNull( $this->processor->sync_sessions( 21, array( $this->session( 'sess-1', 'expired' ) ) ) );
+		$this->assertSame( 'pending', $this->order->state['status'] );
+		$this->assertSame( array( 'sess-B' ), CoolPay_WC_Sessions::ids( CoolPay_WC_Sessions::to_read( $this->order->get_state()['sessions'], 'sandbox' ) ) );
+
+		// Only when CoolPay says B expired too is the order cancelled.
+		$this->assertSame( 'cancel', $this->processor->sync_sessions( 21, array( $this->session( 'sess-B', 'expired' ) ) )['action'] );
+	}
+
+	public function test_payment_whose_recording_failed_is_applied_on_the_next_check_and_never_cancelled(): void {
+		$paid                     = $this->session( 'sess-1', 'completed', 'TEST-0031' );
+		$this->order->fail_apply  = 1;
+		try {
+			$this->processor->sync_sessions( 21, array( $paid ) );
+			$this->fail( 'the database fault must reach the caller' );
+		} catch ( RuntimeException $e ) {
+			$this->assertStringContainsString( 'database error', $e->getMessage() );
+		}
+		// Not settled: the session is still unread-open, the lock is released, nothing was applied.
+		$this->assertSame( array( 'open' ), array_column( $this->order->get_state()['sessions'], 'status' ) );
+		$this->assertSame( array(), $this->store->held );
+		$this->assertSame( array( 'sess-1' ), CoolPay_WC_Sessions::ids( CoolPay_WC_Sessions::to_read( $this->order->get_state()['sessions'], 'sandbox' ) ) );
+		$this->assertFalse( CoolPay_WC_Sessions::all_expired( $this->order->get_state()['sessions'], 'sandbox', time() + 999999 ) );
+
+		// The next check, even after the session time has passed, applies the payment.
+		$this->order->state['sessions'][0]['expires_at'] = time() - 60;
+		$this->assertSame( 'complete', $this->processor->sync_sessions( 21, array( $paid ) )['action'] );
+		$this->assertTrue( $this->order->state['paid'] );
+		$this->assertSame( array( 'completed' ), array_column( $this->order->get_state()['sessions'], 'status' ) );
+		$this->assertNotContains( 'cancel:expired', $this->order->actions() );
+	}
+
+	public function test_payment_not_applied_while_the_order_is_busy_is_read_again(): void {
+		$this->store->lock_available = false;
+		$this->assertFalse( $this->processor->sync_sessions( 21, array( $this->session( 'sess-1', 'completed', 'TEST-0032' ) ) ) );
+		$this->assertSame( array( 'open' ), array_column( $this->order->get_state()['sessions'], 'status' ) );
+
+		$this->store->lock_available = true;
+		$this->assertSame( 'complete', $this->processor->sync_sessions( 21, array( $this->session( 'sess-1', 'completed', 'TEST-0032' ) ) )['action'] );
+	}
+
+	public function test_completed_session_without_a_paid_payment_stays_unsettled(): void {
+		$this->order->state['sessions'][0]['expires_at'] = time() - 60;
+		$this->assertNull( $this->processor->sync_sessions( 21, array( $this->session( 'sess-1', 'completed' ) ) ) );
+		$this->assertSame( array( 'open' ), array_column( $this->order->get_state()['sessions'], 'status' ) );
+		$this->assertSame( 'pending', $this->order->state['status'] );
 	}
 }

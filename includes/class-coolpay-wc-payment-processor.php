@@ -83,7 +83,8 @@ final class CoolPay_WC_Payment_Processor {
 	 * callback is sent again for about an hour and holds every later callback. So the answer is:
 	 * - 401 only when no saved callback secret verifies the signature;
 	 * - 200 with `result: ignored` for a verified callback this store does not act on (other mode, sandbox flag
-	 *   that disagrees with the secret, other merchant, unknown order, unreadable body); the order is not touched;
+	 *   that disagrees with the secret, a payment link or open payment code, unknown order, unreadable body); the
+	 *   order status is not touched (a live payment that is not applied leaves a staff note on its order);
 	 * - 200 with the decision for a callback that was applied (or found already applied);
 	 * - 5xx only for faults that may pass (the order is locked by another request, a database error).
 	 *
@@ -127,10 +128,18 @@ final class CoolPay_WC_Payment_Processor {
 		}
 		$this->learn_merchant_code( $mode, $event );
 
+		// This plugin only creates checkout sessions: a payment link or an open payment code of the same account is
+		// not for an order of this store.
+		if ( self::is_not_checkout( $event ) ) {
+			$this->logger->log( 'warning', sprintf( 'Callback %s (%s) ignored: it is for a payment link or an open payment code, not for a checkout session of this store.', $reference, $merchant_ref ) );
+			return self::ignored( 'not_checkout' );
+		}
+
 		if ( $mode !== $this->config['mode'] ) {
 			$this->logger->log( 'warning', sprintf( 'Callback %s (%s) ignored: it is a %s callback and the store is in %s mode.', $reference, $merchant_ref, $mode, $this->config['mode'] ) );
-			if ( 'live' === $mode && CoolPay_WC_Payment_State::STATUS_PAID === strtoupper( (string) $event['status'] ) ) {
-				$this->note_ignored_live_payment( $merchant_ref, $event );
+			if ( self::is_live_paid( $event ) && null === $this->note_live_payment( $merchant_ref, $event, 'inactive_mode' ) ) {
+				// The order is busy: the note must not be lost, so let CoolPay deliver this callback again.
+				return self::response( 503, array( 'error' => 'order_busy' ) );
 			}
 			return self::ignored( 'inactive_mode' );
 		}
@@ -218,6 +227,10 @@ final class CoolPay_WC_Payment_Processor {
 	 * a newer one was created); a pending order is cancelled only when every one of its sessions has expired. Reads
 	 * of a session that is not one of the order's sessions are ignored. Open sessions change nothing.
 	 *
+	 * A session is stored as `completed` only after its payment was recorded on the order (applied, duplicate, or
+	 * held). When recording fails (a database fault), the session stays unsettled: the next check reads it again and
+	 * applies the payment, and the order is never cancelled meanwhile.
+	 *
 	 * @param int    $order_id Order ID.
 	 * @param array  $reads    Sessions from the API (each with `id` and `status`).
 	 * @param string $source   `status_check` or `poll`.
@@ -244,22 +257,28 @@ final class CoolPay_WC_Payment_Processor {
 					continue;
 				}
 				$status = (string) ( $session['status'] ?? '' );
-				if ( in_array( $status, array( CoolPay_WC_Sessions::OPEN, CoolPay_WC_Sessions::COMPLETED, CoolPay_WC_Sessions::EXPIRED ), true ) ) {
+				if ( CoolPay_WC_Sessions::OPEN === $status || CoolPay_WC_Sessions::EXPIRED === $status ) {
 					$statuses[ $id ] = $status;
 				}
 				$paid = self::event_from_session( $session );
 				if ( null !== $paid ) {
-					$payments[] = $paid;
+					$payments[ $id ] = $paid;
+				} elseif ( CoolPay_WC_Sessions::COMPLETED === $status ) {
+					$this->logger->log( 'warning', sprintf( 'Order %d: session %s is completed but has no paid payment; it is read again later.', $order_id, $id ) );
 				}
-			}
-			if ( array() !== $statuses ) {
-				$order->update_session_statuses( $statuses );
 			}
 
 			$decision = null;
-			foreach ( $payments as $paid ) {
-				$result   = $this->decide_and_apply( $order, $order->get_state(), $paid, $source );
+			foreach ( $payments as $id => $paid ) {
+				$result = $this->decide_and_apply( $order, $order->get_state(), $paid, $source );
+				if ( ! empty( $result['record'] ) || 'replay' === $result['reason'] ) {
+					// The payment is on the order now: this session is settled.
+					$statuses[ $id ] = CoolPay_WC_Sessions::COMPLETED;
+				}
 				$decision = null === $decision || CoolPay_WC_Payment_State::COMPLETE === $result['action'] ? $result : $decision;
+			}
+			if ( array() !== $statuses ) {
+				$order->update_session_statuses( $statuses );
 			}
 			if ( null !== $decision ) {
 				return $decision;
@@ -282,6 +301,41 @@ final class CoolPay_WC_Payment_Processor {
 				return $this->decide_and_apply( $order, $state, $expired, $source );
 			}
 			return null;
+		} finally {
+			$this->store->unlock( $order_id );
+		}
+	}
+
+	/**
+	 * Stores a checkout session that was just created at CoolPay, under the order lock: the order is loaded fresh and
+	 * the session is merged into the list as it is in the database now, so a status check or callback that ran
+	 * meanwhile is never overwritten. The CoolPay request itself is made before, outside the lock.
+	 *
+	 * @param int   $order_id Order ID.
+	 * @param array $session  `id`, `mode`, `amount`, `expires_at`, `attempt`.
+	 * @param array $details  `token`, `hash`, `merchant_ref`.
+	 * @return array|null `payable` (bool: the order still awaits payment, so the popup may open) and `status`; null
+	 *                    when the order lock was busy (nothing stored: the next request replays the same key).
+	 */
+	public function store_session( $order_id, array $session, array $details ) {
+		if ( ! $this->store->lock( $order_id ) ) {
+			$this->logger->log( 'warning', sprintf( 'Order %d is locked by another request; checkout session %s is stored on the next try.', $order_id, (string) ( $session['id'] ?? '' ) ) );
+			return null;
+		}
+		try {
+			$order = $this->store->load( $order_id );
+			if ( null === $order ) {
+				return array(
+					'payable' => false,
+					'status'  => '',
+				);
+			}
+			$order->record_session( $session, $details );
+			$state = $order->get_state();
+			return array(
+				'payable' => empty( $state['paid'] ) && in_array( $state['status'] ?? '', array( 'pending', 'failed' ), true ),
+				'status'  => (string) ( $state['status'] ?? '' ),
+			);
 		} finally {
 			$this->store->unlock( $order_id );
 		}
@@ -325,25 +379,72 @@ final class CoolPay_WC_Payment_Processor {
 	}
 
 	/**
-	 * Leaves a staff-only note on an order when a verified live payment was ignored because the store is in test
-	 * mode, so real money is never only a log line. Only for an order that has a live session of this site.
+	 * Leaves a staff-only note on an order when a verified live payment is not applied to it, under the order lock,
+	 * so real money is never only a log line.
 	 *
 	 * @param string $merchant_ref merchant_ref of the callback.
 	 * @param array  $event        Callback body.
+	 * @param string $reason       Why it is not applied.
+	 * @return bool|null Whether a note was added; null when the order lock was busy.
 	 */
-	private function note_ignored_live_payment( $merchant_ref, array $event ) {
+	private function note_live_payment( $merchant_ref, array $event, $reason ) {
 		try {
 			$order_id = '' === $merchant_ref ? null : $this->store->find_order_id( $merchant_ref );
-			$order    = null === $order_id ? null : $this->store->load( $order_id );
-			if ( null === $order || ! CoolPay_WC_Sessions::has( $order->get_state()['sessions'] ?? array(), 'live' ) ) {
-				return;
+			if ( null === $order_id ) {
+				return false;
 			}
-			if ( $order->note_ignored_live_payment( $event ) ) {
-				$this->logger->log( 'warning', sprintf( 'Order %d: staff note added for the ignored live payment %s.', $order->get_id(), (string) $event['reference'] ) );
+			if ( ! $this->store->lock( $order_id ) ) {
+				return null;
+			}
+			try {
+				$order = $this->store->load( $order_id );
+				return null !== $order && $this->note_on_order( $order, $event, $reason );
+			} finally {
+				$this->store->unlock( $order_id );
 			}
 		} catch ( Throwable $e ) {
-			$this->logger->log( 'error', 'Could not note the ignored live payment ' . (string) $event['reference'] . ': ' . $e->getMessage() );
+			$this->logger->log( 'error', 'Could not note the live payment ' . (string) $event['reference'] . ': ' . $e->getMessage() );
+			return null;
 		}
+	}
+
+	/**
+	 * Adds the staff note of a live payment that is not applied (once per reference) and logs it.
+	 *
+	 * @param CoolPay_WC_Order_Interface $order  Order.
+	 * @param array                      $event  Callback body.
+	 * @param string                     $reason Why it is not applied.
+	 * @return bool Whether a note was added.
+	 */
+	private function note_on_order( CoolPay_WC_Order_Interface $order, array $event, $reason ) {
+		if ( ! $order->note_ignored_live_payment( $event, $reason ) ) {
+			return false;
+		}
+		$this->logger->log( 'warning', sprintf( 'Order %d: staff note added for the live payment %s that was not applied (%s).', $order->get_id(), (string) $event['reference'], $reason ) );
+		return true;
+	}
+
+	/**
+	 * Whether a callback is a successful live payment.
+	 *
+	 * @param array $event Callback body.
+	 * @return bool
+	 */
+	private static function is_live_paid( array $event ) {
+		return false === ( $event['sandbox'] ?? null ) && CoolPay_WC_Payment_State::STATUS_PAID === strtoupper( (string) ( $event['status'] ?? '' ) );
+	}
+
+	/**
+	 * Whether a callback comes from a payment link or an open payment code (it carries `payment_link_id`, or
+	 * `payment_type` `open`), not from a checkout session.
+	 *
+	 * @param array $event Callback body.
+	 * @return bool
+	 */
+	private static function is_not_checkout( array $event ) {
+		$link = $event['payment_link_id'] ?? null;
+		$type = $event['payment_type'] ?? null;
+		return ( null !== $link && '' !== $link && false !== $link ) || ( is_string( $type ) && 'open' === strtolower( trim( $type ) ) );
 	}
 
 	/**
@@ -450,7 +551,13 @@ final class CoolPay_WC_Payment_Processor {
 	 */
 	private function decide_and_apply( CoolPay_WC_Order_Interface $order, array $state, array $event, $source ) {
 		$decision = CoolPay_WC_Payment_State::decide( $state, $event, $this->config );
-		$order->apply( $decision, $event, $source );
+		if ( CoolPay_WC_Payment_State::IGNORE === $decision['action'] && empty( $decision['record'] ) && self::is_live_paid( $event )
+			&& in_array( $decision['reason'], array( 'no_session', 'mode_mismatch', 'stale_session' ), true ) ) {
+			// A verified live payment that this order does not take: staff must see it, the status stays.
+			$this->note_on_order( $order, $event, $decision['reason'] );
+		} else {
+			$order->apply( $decision, $event, $source );
+		}
 		$this->logger->log(
 			CoolPay_WC_Payment_State::IGNORE === $decision['action'] && 'replay' !== $decision['reason'] && 'already_paid' !== $decision['reason'] ? 'warning' : 'info',
 			sprintf(

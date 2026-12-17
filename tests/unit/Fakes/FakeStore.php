@@ -39,11 +39,6 @@ final class FakeStore implements CoolPay_WC_Order_Store_Interface {
 	public $calls = array();
 
 	/**
-	 * Session returned by fetch_session() (null: unreadable).
-	 *
-	 * @var array|null
-	 */
-	/**
 	 * Error thrown by find_order_id(), to stand for a database fault.
 	 *
 	 * @var Throwable|null
@@ -96,8 +91,16 @@ final class FakeStore implements CoolPay_WC_Order_Store_Interface {
 			return false;
 		}
 		$this->held[ $order_id ] = true;
+		$this->max_held          = max( $this->max_held, count( $this->held ) );
 		return true;
 	}
+
+	/**
+	 * Most locks held at once.
+	 *
+	 * @var int
+	 */
+	public $max_held = 0;
 
 	/**
 	 * Unlock.
@@ -127,10 +130,4 @@ final class FakeStore implements CoolPay_WC_Order_Store_Interface {
 		$this->calls[] = 'load:' . $order_id;
 		return $this->orders[ $order_id ] ?? null;
 	}
-
-	/**
-	 * Session read.
-	 *
-	 * @param string $session_id Session ID.
-	 * @return array|null
-	 */}
+}

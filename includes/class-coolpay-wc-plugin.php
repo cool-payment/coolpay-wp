@@ -15,6 +15,14 @@ final class CoolPay_WC_Plugin {
 	/** Most sessions read from CoolPay in one customer request. */
 	const WEB_READS = 3;
 
+	/** Library classes whose file must be this plugin's own copy: the client and what the callback path uses. */
+	const LIBRARY_CLASSES = array(
+		\CoolPay\Client::class,
+		\CoolPay\Webhook::class,
+		\CoolPay\Exception\SignatureVerificationException::class,
+		\CoolPay\Exception\UnexpectedValueException::class,
+	);
+
 	/**
 	 * The instance.
 	 *
@@ -168,18 +176,23 @@ final class CoolPay_WC_Plugin {
 
 	/**
 	 * Warns when the CoolPay PHP library was loaded from another plugin (another copy, maybe another version):
-	 * this plugin then runs on that copy. An admin notice and an error log line name the other path.
+	 * this plugin then runs on that copy, or on a mix of both. The client and the classes the callback path depends
+	 * on are checked; an admin notice and an error log line name the other path.
 	 */
 	private function check_library_source() {
-		$file = ( new ReflectionClass( \CoolPay\Client::class ) )->getFileName();
-		$own  = wp_normalize_path( COOLPAY_WC_DIR );
-		$file = false === $file ? '' : wp_normalize_path( $file );
-		if ( '' === $file || 0 === strpos( $file, $own ) ) {
-			return;
+		$own = wp_normalize_path( COOLPAY_WC_DIR );
+		foreach ( self::LIBRARY_CLASSES as $class ) {
+			$file = class_exists( $class ) ? ( new ReflectionClass( $class ) )->getFileName() : false;
+			$file = false === $file ? '' : wp_normalize_path( $file );
+			if ( '' === $file || 0 === strpos( $file, $own ) ) {
+				continue;
+			}
+			if ( null === $this->foreign_library ) {
+				$this->foreign_library = $file;
+				add_action( 'admin_notices', array( $this, 'notice_foreign_library' ) );
+			}
+			$this->logger()->log( 'error', 'The CoolPay PHP library class ' . $class . ' was loaded from ' . $file . ', not from this plugin. CoolPay for WooCommerce runs on that copy; deactivate the other plugin that bundles it, or keep both up to date.' );
 		}
-		$this->foreign_library = $file;
-		$this->logger()->log( 'error', 'The CoolPay PHP library was loaded from ' . $file . ', not from this plugin. CoolPay for WooCommerce runs on that copy; deactivate the other plugin that bundles it, or keep both up to date.' );
-		add_action( 'admin_notices', array( $this, 'notice_foreign_library' ) );
 	}
 
 	/**
@@ -259,9 +272,15 @@ final class CoolPay_WC_Plugin {
 				$reads[] = $read;
 			}
 		}
-		$decision = array() === $to_read || array() !== $reads
-			? $this->processor()->sync_sessions( (int) $order_id, $reads, $source )
-			: false;
+		try {
+			$decision = array() === $to_read || array() !== $reads
+				? $this->processor()->sync_sessions( (int) $order_id, $reads, $source )
+				: false;
+		} catch ( Throwable $e ) {
+			// Nothing was settled: the sessions are read again on the next check.
+			$this->logger()->log( 'error', sprintf( 'Order %d: applying the session status failed, it is checked again later: %s', (int) $order_id, $e->getMessage() ) );
+			$decision = false;
+		}
 		self::mark_checked( (int) $order_id, $mode );
 		return $decision;
 	}
@@ -289,7 +308,7 @@ final class CoolPay_WC_Plugin {
 
 	/**
 	 * Keeps WooCommerce from cancelling an unpaid CoolPay order (hold stock setting) while a bill of any of its
-	 * sessions can still be paid.
+	 * sessions can still be paid, or while a live payment for it waits for staff review.
 	 *
 	 * @param bool     $cancel Whether WooCommerce cancels the order.
 	 * @param WC_Order $order  Order.
@@ -298,6 +317,10 @@ final class CoolPay_WC_Plugin {
 	public function keep_payable_orders( $cancel, $order ) {
 		if ( $cancel && $order instanceof WC_Order && 'coolpay' === $order->get_payment_method() ) {
 			if ( CoolPay_WC_Sessions::latest_expiry( CoolPay_WC_Order_Adapter::sessions( $order ) ) > time() ) {
+				return false;
+			}
+			// A live payment for this order was not applied: staff decide, it is never cancelled automatically.
+			if ( CoolPay_WC_Order_Adapter::has_live_payment_review( $order ) ) {
 				return false;
 			}
 		}

@@ -22,12 +22,15 @@ final class CoolPay_WC_Checkout_Session {
 	const MAX_KEYS = 5;
 
 	/**
-	 * The open session of an order, created when needed. Null when the order turned out to be paid already (a
-	 * paid older session found before creating a new one): send the customer to the order.
+	 * The open session of an order, created when needed. Null when the order no longer awaits payment (paid on an
+	 * older session, on hold, or cancelled meanwhile): no token goes to the browser, show the order's real state.
+	 *
+	 * The CoolPay request runs outside the order lock; storing the new session is database work and happens under
+	 * the lock on the order as it is in the database then (see CoolPay_WC_Payment_Processor::store_session()).
 	 *
 	 * @param WC_Order                    $order  Order.
 	 * @param CoolPay_WC_Logger_Interface $logger Logger.
-	 * @return array|null `id`, `token`, `expires_at` (Unix time), `mode`.
+	 * @return array|null `id`, `token`, `expires_at` (Unix time), `mode`, `amount`, `hash`, `attempt`.
 	 * @throws CoolPay_WC_Payment_Exception With a message for the customer.
 	 */
 	public static function ensure( WC_Order $order, CoolPay_WC_Logger_Interface $logger ) {
@@ -38,7 +41,7 @@ final class CoolPay_WC_Checkout_Session {
 			$logger->log( 'warning', sprintf( 'Order %d is in %s: CoolPay only takes rupiah, no session created.', $order->get_id(), (string) $order->get_currency() ) );
 			throw new CoolPay_WC_Payment_Exception( esc_html__( 'CoolPay only accepts payments in rupiah (IDR). Please choose another payment method.', 'coolpay-for-woocommerce' ) );
 		}
-		if ( $order->is_paid() ) {
+		if ( ! $order->needs_payment() ) {
 			return null;
 		}
 
@@ -53,12 +56,7 @@ final class CoolPay_WC_Checkout_Session {
 		// The stored session is about to be replaced, but its bills stay payable: if it was paid, apply that payment
 		// instead of creating another session.
 		if ( null !== $stored && $stored['mode'] === $mode && self::paid_meanwhile( $order, $stored['id'] ) ) {
-			$order = CoolPay_WC_Order_Store::fresh_order( $order->get_id() );
-			if ( $order instanceof WC_Order && $order->is_paid() ) {
-				return null;
-			}
-			// Paid, but not for the current total (the order is on hold now): no new session for it.
-			throw new CoolPay_WC_Payment_Exception( esc_html__( 'CoolPay cannot process this order. Please choose another payment method.', 'coolpay-for-woocommerce' ) );
+			return null;
 		}
 
 		$attempt = CoolPay_WC_Session_Payload::next_attempt( $stored, $counter );
@@ -66,9 +64,9 @@ final class CoolPay_WC_Checkout_Session {
 			if ( $attempt !== $built['attempt'] ) {
 				$built = self::build( $order, $attempt, $logger );
 			}
-			// Saved before the call, so a key CoolPay refused is never sent again by a later request.
+			// Saved before the call (only this meta), so a key CoolPay refused is never sent again by a later request.
 			$order->update_meta_data( CoolPay_WC_Order_Adapter::META_SESSION_ATTEMPT, $attempt );
-			$order->save();
+			$order->save_meta_data();
 
 			$session = self::create( $built, $logger );
 			$ends    = is_array( $session ) ? strtotime( (string) ( $session['expires_at'] ?? '' ) ) : false;
@@ -93,57 +91,31 @@ final class CoolPay_WC_Checkout_Session {
 		}
 
 		$expires_at = strtotime( (string) ( $session['expires_at'] ?? '' ) );
-		$expires_at = false === $expires_at ? time() + CoolPay_WC_Settings::lifetime() : $expires_at;
-		$new_mode   = 'live' === ( $session['mode'] ?? '' ) ? 'live' : 'sandbox';
-		$order->update_meta_data( CoolPay_WC_Order_Adapter::META_SESSION_ID, (string) $session['id'] );
-		$order->update_meta_data( CoolPay_WC_Order_Adapter::META_SESSION_TOKEN, (string) $session['token'] );
-		$order->update_meta_data( CoolPay_WC_Order_Adapter::META_SESSION_EXPIRES_AT, $expires_at );
-		$order->update_meta_data( CoolPay_WC_Order_Adapter::META_SESSION_AMOUNT, $built['amount'] );
-		$order->update_meta_data( CoolPay_WC_Order_Adapter::META_SESSION_HASH, $built['payload_hash'] );
-		$order->update_meta_data( CoolPay_WC_Order_Adapter::META_SESSION_ATTEMPT, $attempt );
-		$order->update_meta_data( CoolPay_WC_Order_Adapter::META_MODE, $new_mode );
-		$order->update_meta_data( CoolPay_WC_Order_Adapter::META_MERCHANT_REF, $built['merchant_ref'] );
-		$order->update_meta_data(
-			CoolPay_WC_Order_Adapter::META_SESSIONS,
-			CoolPay_WC_Sessions::add(
-				// From the database: another request (a second tab) may have added a session meanwhile.
-				CoolPay_WC_Order_Adapter::sessions( self::fresh_or( $order ) ),
-				array(
-					'id'         => (string) $session['id'],
-					'mode'       => $new_mode,
-					'amount'     => $built['amount'],
-					'expires_at' => $expires_at,
-					'attempt'    => $attempt,
-				)
-			)
+		$entry      = array(
+			'id'         => (string) $session['id'],
+			'mode'       => 'live' === ( $session['mode'] ?? '' ) ? 'live' : 'sandbox',
+			'amount'     => $built['amount'],
+			'expires_at' => false === $expires_at ? time() + CoolPay_WC_Settings::lifetime() : $expires_at,
+			'attempt'    => $attempt,
 		);
-		// In the polling set until all its sessions are settled.
-		$order->update_meta_data( CoolPay_WC_Order_Adapter::META_LAST_CHECKED, time() );
-		$order->save();
-
-		$order->add_order_note(
-			sprintf(
-				/* translators: 1: CoolPay mode (test or live), 2: date and time the session ends. */
-				__( 'CoolPay payment session created (%1$s mode). The customer can pay until %2$s.', 'coolpay-for-woocommerce' ),
-				'live' === $new_mode ? __( 'live', 'coolpay-for-woocommerce' ) : __( 'test', 'coolpay-for-woocommerce' ),
-				wp_date( get_option( 'date_format' ) . ' ' . get_option( 'time_format' ), $expires_at )
-			)
+		$details    = array(
+			'token'        => (string) $session['token'],
+			'hash'         => $built['payload_hash'],
+			'merchant_ref' => $built['merchant_ref'],
 		);
+		$result     = CoolPay_WC_Plugin::instance()->processor()->store_session( (int) $order->get_id(), $entry, $details );
+		if ( null === $result ) {
+			// Not stored: the next request sends the same Idempotency-Key and gets this session back.
+			throw new CoolPay_WC_Payment_Exception( esc_html__( 'Your payment is being prepared. Please wait a moment and try again.', 'coolpay-for-woocommerce' ) );
+		}
+		CoolPay_WC_Settings::remember_site_url();
+		$logger->log( 'info', sprintf( 'Order %d: checkout session %s created (attempt %d, Idempotency-Key %s).', $order->get_id(), $entry['id'], $attempt, $built['idempotency_key'] ) );
+		if ( ! $result['payable'] ) {
+			$logger->log( 'warning', sprintf( 'Order %d is %s now: checkout session %s is recorded, but the payment window is not opened.', $order->get_id(), $result['status'], $entry['id'] ) );
+			return null;
+		}
 
-		$logger->log( 'info', sprintf( 'Order %d: checkout session %s created (attempt %d, Idempotency-Key %s).', $order->get_id(), (string) $session['id'], $attempt, $built['idempotency_key'] ) );
-
-		return self::stored( $order );
-	}
-
-	/**
-	 * The order as stored in the database, or the given object when it cannot be read.
-	 *
-	 * @param WC_Order $order Order.
-	 * @return WC_Order
-	 */
-	private static function fresh_or( WC_Order $order ) {
-		$fresh = CoolPay_WC_Order_Store::fresh_order( $order->get_id() );
-		return $fresh instanceof WC_Order ? $fresh : $order;
+		return $entry + $details;
 	}
 
 	/**
@@ -158,22 +130,22 @@ final class CoolPay_WC_Checkout_Session {
 	}
 
 	/**
-	 * Reads the stored session before it is replaced (one short try) and applies it when it was paid.
+	 * Reads the stored session before it is replaced (one short try, outside the order lock) and applies it when it
+	 * was paid.
 	 *
 	 * @param WC_Order $order      Order.
 	 * @param string   $session_id Stored session ID.
-	 * @return bool Whether a payment was found: the order is paid now, or no longer needs payment (on hold).
+	 * @return bool Whether the order no longer awaits payment now (paid, or on hold for review).
 	 */
 	private static function paid_meanwhile( WC_Order $order, $session_id ) {
 		$plugin = CoolPay_WC_Plugin::instance();
-		// Read outside the order lock; the lock is taken only around the database work in sync_sessions().
-		$read = $plugin->store()->fetch_session( $session_id, CoolPay_WC_Api::PROFILE_WEB_READ );
+		$read   = $plugin->store()->fetch_session( $session_id, CoolPay_WC_Api::PROFILE_WEB_READ );
 		if ( ! is_array( $read ) || 'completed' !== ( $read['status'] ?? '' ) ) {
 			return false;
 		}
 		$plugin->processor()->sync_sessions( (int) $order->get_id(), array( $read ), 'status_check' );
 		$fresh = CoolPay_WC_Order_Store::fresh_order( $order->get_id() );
-		return $fresh instanceof WC_Order && ( $fresh->is_paid() || ! $fresh->needs_payment() );
+		return $fresh instanceof WC_Order && ! $fresh->needs_payment();
 	}
 
 	/**

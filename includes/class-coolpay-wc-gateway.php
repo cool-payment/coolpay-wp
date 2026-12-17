@@ -247,12 +247,7 @@ class CoolPay_WC_Gateway extends WC_Payment_Gateway {
 			return;
 		}
 		if ( ! $order->needs_payment() ) {
-			printf(
-				'<div class="woocommerce-info coolpay-wc-notice">%1$s <a href="%2$s">%3$s</a></div>',
-				esc_html__( 'This order is already paid.', 'coolpay-for-woocommerce' ),
-				esc_url( $this->get_return_url( $order ) ),
-				esc_html__( 'View the order', 'coolpay-for-woocommerce' )
-			);
+			$this->render_order_state( $order );
 			return;
 		}
 
@@ -263,12 +258,9 @@ class CoolPay_WC_Gateway extends WC_Payment_Gateway {
 			return;
 		}
 		if ( null === $session ) {
-			printf(
-				'<div class="woocommerce-info coolpay-wc-notice">%1$s <a href="%2$s">%3$s</a></div>',
-				esc_html__( 'This order is already paid.', 'coolpay-for-woocommerce' ),
-				esc_url( $this->get_return_url( $order ) ),
-				esc_html__( 'View the order', 'coolpay-for-woocommerce' )
-			);
+			// The order no longer awaits payment (paid, on hold, or cancelled meanwhile): no payment window.
+			$fresh = CoolPay_WC_Order_Store::fresh_order( $order->get_id() );
+			$this->render_order_state( $fresh instanceof WC_Order ? $fresh : $order );
 			return;
 		}
 
@@ -282,6 +274,23 @@ class CoolPay_WC_Gateway extends WC_Payment_Gateway {
 			<noscript><p><?php esc_html_e( 'Turn on JavaScript in your browser to pay with CoolPay.', 'coolpay-for-woocommerce' ); ?></p></noscript>
 		</div>
 		<?php
+	}
+
+	/**
+	 * The order's real state instead of the payment window, with a link to the order.
+	 *
+	 * @param WC_Order $order Order.
+	 */
+	private function render_order_state( WC_Order $order ) {
+		$status = CoolPay_WC_Status_Endpoint::public_status( $order );
+		$text   = 'paid' === $status ? __( 'This order is already paid.', 'coolpay-for-woocommerce' ) : ( self::status_strings()[ $status ] ?? self::status_strings()['pending'] );
+		printf(
+			'<div class="woocommerce-info coolpay-wc-notice" data-order-status="%1$s">%2$s <a href="%3$s">%4$s</a></div>',
+			esc_attr( $status ),
+			esc_html( $text ),
+			esc_url( $this->get_return_url( $order ) ),
+			esc_html__( 'View the order', 'coolpay-for-woocommerce' )
+		);
 	}
 
 	/**
@@ -573,6 +582,7 @@ class CoolPay_WC_Gateway extends WC_Payment_Gateway {
 			<td class="forminp">
 				<button type="button" class="button button-secondary" id="coolpay-wc-test-connection"><?php esc_html_e( 'Test connection', 'coolpay-for-woocommerce' ); ?></button>
 				<span class="coolpay-wc-test-result" id="coolpay-wc-test-result" role="status" aria-live="polite"></span>
+				<div class="coolpay-wc-test-warnings" id="coolpay-wc-test-warnings" role="status" aria-live="polite"></div>
 				<p class="description"><?php esc_html_e( 'Checks the secret key of the selected mode: the key typed above, or the saved key when the field is empty.', 'coolpay-for-woocommerce' ); ?></p>
 			</td>
 		</tr>

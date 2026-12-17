@@ -150,8 +150,8 @@ final class PaymentStateTest extends TestCase {
 		$this->assertDecision( 'hold', 'amount_mismatch', CoolPay_WC_Payment_State::decide( $this->order(), $this->event( 'PAID', 'TEST-0007', array( 'amount' => null ) ), self::CONFIG ) );
 	}
 
-	public function test_failed_fails_a_pending_order(): void {
-		$this->assertDecision( 'fail', 'failed', CoolPay_WC_Payment_State::decide( $this->order(), $this->event( 'FAILED' ), self::CONFIG ) );
+	public function test_failed_bill_is_only_a_note_on_a_pending_order(): void {
+		$this->assertDecision( 'note', 'bill_failed', CoolPay_WC_Payment_State::decide( $this->order(), $this->event( 'FAILED' ), self::CONFIG ) );
 	}
 
 	public function test_expired_cancels_only_when_the_session_ended(): void {
@@ -162,14 +162,27 @@ final class PaymentStateTest extends TestCase {
 	}
 
 	public function test_failed_bill_never_cancels_the_order(): void {
-		// Bill-level: WooCommerce "failed" (still payable, no restock), never "cancelled", whatever the sessions.
+		// Bill-level: a note only, the order stays pending (no WooCommerce "failed" status, no failed-order e-mail),
+		// whatever the sessions.
 		foreach ( array( true, false, null ) as $ended ) {
-			$this->assertDecision( 'fail', 'failed', CoolPay_WC_Payment_State::decide( $this->order( array( 'session_ended' => $ended ) ), $this->event( 'FAILED' ), self::CONFIG ) );
+			$this->assertDecision( 'note', 'bill_failed', CoolPay_WC_Payment_State::decide( $this->order( array( 'session_ended' => $ended ) ), $this->event( 'FAILED' ), self::CONFIG ) );
 		}
-		// A later payment on the failed order still completes it.
+		// A later payment still completes the order, also one that staff marked failed.
 		$this->assertDecision( 'complete', 'paid', CoolPay_WC_Payment_State::decide( $this->order( array( 'status' => 'failed' ) ), $this->event( 'PAID', 'TEST-0008' ), self::CONFIG ) );
-		// An expired bill on a failed order is only a note.
+		// An expired bill on an order that is not pending is only a note.
 		$this->assertDecision( 'note', 'not_pending', CoolPay_WC_Payment_State::decide( $this->order( array( 'status' => 'failed', 'session_ended' => true ) ), $this->event( 'EXPIRED' ), self::CONFIG ) );
+	}
+
+	public function test_order_with_a_live_payment_waiting_for_staff_is_never_cancelled(): void {
+		$order = $this->order(
+			array(
+				'session_ended'       => true,
+				'live_payment_review' => true,
+			)
+		);
+		$this->assertDecision( 'note', 'staff_review', CoolPay_WC_Payment_State::decide( $order, $this->event( 'EXPIRED' ), self::CONFIG ) );
+		// A payment still completes it.
+		$this->assertDecision( 'complete', 'paid', CoolPay_WC_Payment_State::decide( $order, $this->event( 'PAID', 'TEST-0009' ), self::CONFIG ) );
 	}
 
 	public function test_paid_event_for_a_non_rupiah_order_is_held_never_completed(): void {

@@ -19,16 +19,15 @@ defined( 'ABSPATH' ) || exit;
  * - CoolPay takes rupiah only: a PAID payment for an order in another currency puts it on hold, never completes it;
  * - a PAID payment completes the order, also after the order was failed or cancelled (a late payment wins);
  * - a second PAID payment with another reference on a paid order is a duplicate payment, flagged for a manual refund;
- * - FAILED or EXPIRED never change a paid order, and only change an order that is still pending;
- * - an EXPIRED bill cancels the order only when all its checkout sessions have ended (the customer may still
- *   choose another method, or pay a bill of an older session, while one is open);
+ * - FAILED and EXPIRED are about one bill, not the order: a FAILED bill only adds a note (the order stays pending,
+ *   the customer can choose another method in the same session); an EXPIRED bill cancels a pending order only when
+ *   all its checkout sessions have ended, and never an order with a live payment waiting for staff review;
  * - a PAID payment whose amount differs from the order total puts the order on hold for review.
  */
 final class CoolPay_WC_Payment_State {
 
 	const COMPLETE  = 'complete';
 	const DUPLICATE = 'duplicate';
-	const FAIL      = 'fail';
 	const CANCEL    = 'cancel';
 	const HOLD      = 'hold';
 	const NOTE      = 'note';
@@ -53,8 +52,9 @@ final class CoolPay_WC_Payment_State {
 	 *
 	 * @param array $order  `status` (WooCommerce status without `wc-`), `paid` (bool), `paid_reference` (string|null),
 	 *                      `amount` (int rupiah), `currency` (the order's own currency), `sessions` (see
-	 *                      CoolPay_WC_Sessions), `processed` (list of event keys), `session_ended` (bool|null, only for
-	 *                      EXPIRED: whether all sessions have ended).
+	 *                      CoolPay_WC_Sessions), `processed` (list of event keys), `live_payment_review` (bool: a
+	 *                      verified live payment was not applied and waits for staff), `session_ended` (bool|null, only
+	 *                      for EXPIRED: whether all sessions have ended).
 	 * @param array $event  `status` (PAID|FAILED|EXPIRED), `reference`, `amount` (int), `sandbox` (bool), `mode` (only for a callback: the mode of the callback
 	 *                      secret that verified it), `session_id` (only for a result read from a checkout session).
 	 * @param array $config `mode` (`sandbox`|`live`: the active mode of the store).
@@ -115,10 +115,15 @@ final class CoolPay_WC_Payment_State {
 				return self::result( self::NOTE, 'not_pending', true );
 			}
 			if ( self::STATUS_FAILED === $status ) {
-				return self::result( self::FAIL, 'failed', true );
+				// One bill failed; the customer can still pay with another method in the same session.
+				return self::result( self::NOTE, 'bill_failed', true );
 			}
 			if ( true !== ( $order['session_ended'] ?? null ) ) {
 				return self::result( self::NOTE, 'session_open', true );
+			}
+			if ( ! empty( $order['live_payment_review'] ) ) {
+				// Staff decide about an order with a live payment that was not applied.
+				return self::result( self::NOTE, 'staff_review', true );
 			}
 			return self::result( self::CANCEL, 'expired', true );
 		}

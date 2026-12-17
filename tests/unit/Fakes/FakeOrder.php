@@ -39,6 +39,27 @@ final class FakeOrder implements CoolPay_WC_Order_Interface {
 	public $notes = array();
 
 	/**
+	 * The current session (the single session fields of the adapter), or null.
+	 *
+	 * @var array|null
+	 */
+	public $current = null;
+
+	/**
+	 * Number of apply() calls that throw first, to stand for a database fault.
+	 *
+	 * @var int
+	 */
+	public $fail_apply = 0;
+
+	/**
+	 * Tokens of recorded sessions, by session ID.
+	 *
+	 * @var array
+	 */
+	public $tokens = array();
+
+	/**
 	 * Constructor.
 	 *
 	 * @param int    $id         Order ID.
@@ -67,6 +88,7 @@ final class FakeOrder implements CoolPay_WC_Order_Interface {
 			),
 			'processed'      => array(),
 		);
+		$this->current = null === $session_id ? null : $this->state['sessions'][0];
 	}
 
 	/**
@@ -85,16 +107,22 @@ final class FakeOrder implements CoolPay_WC_Order_Interface {
 	}
 
 	public function update_session_statuses( array $statuses ) {
-		$this->state['sessions'] = CoolPay_WC_Sessions::with_statuses( $this->state['sessions'], $statuses );
+		$this->state['sessions'] = CoolPay_WC_Sessions::with_statuses( $this->get_state()['sessions'], $statuses );
 	}
 
-	public function note_ignored_live_payment( array $event ) {
+	public function record_session( array $session, array $details ) {
+		$this->state['sessions'] = CoolPay_WC_Sessions::add( $this->get_state()['sessions'], $session );
+		$this->current           = $session;
+		$this->tokens[ $session['id'] ] = $details['token'];
+	}
+
+	public function note_ignored_live_payment( array $event, $reason ) {
 		$key = 'IGNORED_LIVE:' . CoolPay_WC_Payment_State::event_key( $event );
 		if ( in_array( $key, $this->state['processed'], true ) ) {
 			return false;
 		}
 		$this->state['processed'][] = $key;
-		$this->notes[]              = 'ignored live ' . $event['reference'] . ' ' . $event['amount'];
+		$this->notes[]              = 'ignored live ' . $event['reference'] . ' ' . $event['amount'] . ' ' . $reason;
 		return true;
 	}
 
@@ -113,14 +141,12 @@ final class FakeOrder implements CoolPay_WC_Order_Interface {
 	 * @return array
 	 */
 	public function get_state() {
-		return $this->state;
+		$state             = $this->state;
+		$state['sessions'] = CoolPay_WC_Sessions::with_current( $state['sessions'], null === $this->current ? array() : $this->current );
+		$state['live_payment_review'] = (bool) preg_grep( '/^IGNORED_LIVE:/', $state['processed'] );
+		return $state;
 	}
 
-	/**
-	 * Session ID.
-	 *
-	 * @return string
-	 */
 	/**
 	 * Applies a decision.
 	 *
@@ -129,6 +155,10 @@ final class FakeOrder implements CoolPay_WC_Order_Interface {
 	 * @param string $source   Source.
 	 */
 	public function apply( array $decision, array $event, $source ) {
+		if ( $this->fail_apply > 0 ) {
+			--$this->fail_apply;
+			throw new RuntimeException( 'Order ' . $this->get_id() . ': database error' );
+		}
 		$this->applied[] = array( $decision['action'], $decision['reason'], $event['reference'] ?? '', $source );
 		if ( ! empty( $decision['record'] ) ) {
 			$this->state['processed'][] = CoolPay_WC_Payment_State::event_key( $event );
@@ -145,9 +175,6 @@ final class FakeOrder implements CoolPay_WC_Order_Interface {
 				break;
 			case CoolPay_WC_Payment_State::HOLD:
 				$this->state['status'] = 'on-hold';
-				break;
-			case CoolPay_WC_Payment_State::FAIL:
-				$this->state['status'] = 'failed';
 				break;
 			case CoolPay_WC_Payment_State::CANCEL:
 				$this->state['status'] = 'cancelled';
