@@ -24,13 +24,14 @@ CoolPay for WooCommerce menambahkan CoolPay sebagai metode pembayaran di toko Wo
 * Compatible with High-Performance Order Storage (HPOS).
 * The order is marked paid only by the server: a signed CoolPay callback (HMAC-SHA256, checked on the raw body) or a status check with your secret key. Nothing the browser says can mark an order paid.
 * Test mode and Live side by side: save a test key pair and a live key pair, and choose the active mode. Test and live callbacks share one callback URL; each callback is checked against every saved callback secret, and only a callback of the active mode can change an order. A test payment never pays an order while the store is live.
-* Callbacks the store does not act on (the other mode, an unknown or deleted order) are answered 200 and logged, so they never hold the CoolPay delivery queue. A live payment that arrives while the store is in test mode is also written as a note on its order, so real money is never only a log line.
-* Every callback is answered within about 3 seconds (CoolPay stops waiting after 10): it is decided from the data stored with the order, without calling CoolPay, and the order e-mails are queued instead of sent during the callback.
+* Callbacks the store does not act on (the other mode, an unknown or deleted order, a payment link or an open payment code of the same CoolPay account) are answered 200 and logged, so they never hold the CoolPay delivery queue. A live payment for an order of this store that is not applied, for any reason (the store is in test mode, the order has no live session from this store, the session is unknown), is also written once as a note on its order, the order status stays as it is, and that order is never cancelled automatically: real money is never only a log line, and staff decide.
+* Every callback is answered within about 3 seconds (CoolPay stops waiting after 10): it is decided from the data stored with the order, without calling CoolPay. Order e-mails are never sent while an order is locked, in any path (callback, status page, fallback check): they go out right after the lock is released.
 * The merchant code is learned from the verified callbacks and shown read-only in the settings. A callback with another merchant code is still applied (its signature proves it is yours), with a warning in the log and in the admin.
 * CoolPay only takes rupiah: the plugin checks the currency of each order. An order in another currency never gets a payment session, and a payment for such an order puts it on hold.
 * One payment session per order at a time, reused while at least 20 minutes remain; after that a new session is created with a new attempt number. Older sessions of the order stay payable until their own end, so the plugin keeps all of them: a payment on any of them pays the order, and the order is cancelled only when all of them have ended. A refused, already used Idempotency-Key moves on to the next attempt number, so an order never gets stuck.
-* Safe against repeated and concurrent callbacks: each payment status is applied once, under a database lock.
-* A late payment still wins: an order that failed or was cancelled becomes paid when CoolPay confirms a payment for it.
+* Safe against repeated and concurrent callbacks: each payment status is applied once, under a database lock. A new payment session is stored under the same lock, on the freshly loaded order, so a status check running at the same time can never drop it. A session is marked settled only after its payment is recorded; if recording fails, the next check applies the payment and never cancels the order.
+* A failed bill is only a note: the order stays pending (no "Failed" status, no failed-order e-mail), and the customer can choose another method while the payment session runs.
+* A late payment still wins: an order that was cancelled, or marked failed by hand, becomes paid when CoolPay confirms a payment for it.
 * A second payment for an already paid order is recorded in an order note ("Pembayaran ganda") and in the `coolpay_duplicate_payment` action, without changing the order status.
 * Fallback check every 10 minutes (Action Scheduler) for unpaid CoolPay orders whose sessions can still change, least recently checked first, in case a callback cannot reach your server.
 * The thank-you page and the payment page show the payment status and update by themselves; after about 15 minutes they stop or slow down.
@@ -69,7 +70,7 @@ CoolPay privacy policy: https://coolpay.id/privacy
 6. Copy the callback URL shown in the settings and set it as the callback URL in the CoolPay dashboard, menu Integration.
 7. Press "Test connection", then enable CoolPay and save.
 
-Use one CoolPay account per store. A second store, or a staging copy of this store, must use its own order reference prefix (for example `STAGING-`) or its own CoolPay account, so the orders of the two sites are never mixed up. The prefix must end with a character that is not a digit.
+Use one CoolPay account per store. A second store, or a staging copy of this store, must use its own order reference prefix (for example `STAGING-`) or its own CoolPay account, so the orders of the two sites are never mixed up. The plugin records the store address when the first payment session is created; when the store later runs at another address (a staging clone, a moved site), the admin shows a warning until you give the copy its own prefix or account, or confirm that the store moved. The prefix must end with a character that is not a digit.
 
 == Frequently Asked Questions ==
 

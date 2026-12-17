@@ -8,7 +8,7 @@ msgstr ""
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "MIME-Version: 1.0\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
-"POT-Creation-Date: 2026-12-16T15:29:17+00:00\n"
+"POT-Creation-Date: 2026-12-17T16:23:17+00:00\n"
 "Project-Id-Version: CoolPay for WooCommerce 1.0.0\n"
 "Report-Msgid-Bugs-To: https://wordpress.org/support/plugin/coolpay-for-woocommerce\n"
 "X-Domain: coolpay-for-woocommerce\n"
@@ -36,76 +36,87 @@ msgstr ""
 msgid "PT Hobicode Teknologi Indonesia"
 msgstr ""
 
-#: includes/class-coolpay-wc-admin.php:59
+#: includes/class-coolpay-wc-admin.php:63
 msgid "Testing..."
 msgstr ""
 
-#: includes/class-coolpay-wc-admin.php:60
+#: includes/class-coolpay-wc-admin.php:64
 msgid "The test could not run. Reload the page and try again."
 msgstr ""
 
-#: includes/class-coolpay-wc-admin.php:61
+#: includes/class-coolpay-wc-admin.php:65
 msgid "Copied"
 msgstr ""
 
-#: includes/class-coolpay-wc-admin.php:73
+#: includes/class-coolpay-wc-admin.php:77
+#: includes/class-coolpay-wc-admin.php:140
 msgid "You are not allowed to do this."
 msgstr ""
 
-#: includes/class-coolpay-wc-admin.php:83
+#: includes/class-coolpay-wc-admin.php:87
 msgid "Enter the secret key first."
 msgstr ""
 
-#: includes/class-coolpay-wc-admin.php:87
+#: includes/class-coolpay-wc-admin.php:91
 msgid "This secret key is for the other mode. Test keys start with cp_test_sk_, live keys with cp_live_sk_."
 msgstr ""
 
-#: includes/class-coolpay-wc-admin.php:103
-#: includes/class-coolpay-wc-admin.php:140
-#: includes/class-coolpay-wc-admin.php:183
-#: includes/class-coolpay-wc-checkout-session.php:121
-#: includes/class-coolpay-wc-gateway.php:507
+#: includes/class-coolpay-wc-admin.php:107
+#: includes/class-coolpay-wc-admin.php:160
+#: includes/class-coolpay-wc-admin.php:208
+#: includes/class-coolpay-wc-gateway.php:516
+#: includes/class-coolpay-wc-order-adapter.php:151
 msgid "live"
 msgstr ""
 
-#: includes/class-coolpay-wc-admin.php:103
-#: includes/class-coolpay-wc-admin.php:140
-#: includes/class-coolpay-wc-admin.php:183
-#: includes/class-coolpay-wc-checkout-session.php:121
-#: includes/class-coolpay-wc-gateway.php:507
+#: includes/class-coolpay-wc-admin.php:107
+#: includes/class-coolpay-wc-admin.php:160
+#: includes/class-coolpay-wc-admin.php:208
+#: includes/class-coolpay-wc-gateway.php:516
+#: includes/class-coolpay-wc-order-adapter.php:151
 msgid "test"
 msgstr ""
 
 #. translators: 1: mode (test or live), 2: number of payment methods, 3: list of payment methods.
-#: includes/class-coolpay-wc-admin.php:106
+#: includes/class-coolpay-wc-admin.php:110
 #, php-format
 msgid "Connected to CoolPay in %1$s mode. %2$d payment method is active: %3$s."
 msgid_plural "Connected to CoolPay in %1$s mode. %2$d payment methods are active: %3$s."
 msgstr[0] ""
 msgstr[1] ""
 
-#: includes/class-coolpay-wc-admin.php:112
+#: includes/class-coolpay-wc-admin.php:118
 msgid "The callback secret of this mode is not saved yet: without it, payments cannot be confirmed."
 msgstr ""
 
 #. translators: 1: the other mode (test or live), 2: the mode in use.
-#: includes/class-coolpay-wc-admin.php:144
+#: includes/class-coolpay-wc-admin.php:164
 #, php-format
 msgid "The callback secret of %1$s mode is not saved. CoolPay sends the callbacks of both modes to the same callback URL, so a %1$s mode callback will be refused and will hold the callback queue of your CoolPay account for up to an hour. Save the %1$s mode callback secret too, even if you only use %2$s mode."
 msgstr ""
 
-#: includes/class-coolpay-wc-admin.php:163
+#: includes/class-coolpay-wc-admin.php:188
 msgid "CoolPay only accepts Indonesian rupiah (IDR), so it is hidden at checkout. Change the store currency in WooCommerce, Settings, General."
 msgstr ""
 
-#: includes/class-coolpay-wc-admin.php:169
+#: includes/class-coolpay-wc-admin.php:194
 msgid "CoolPay is enabled but the secret key or the callback secret of the selected mode is missing, so it is hidden at checkout."
 msgstr ""
 
 #. translators: 1: new merchant code, 2: earlier merchant code, 3: mode (test or live).
-#: includes/class-coolpay-wc-admin.php:180
+#: includes/class-coolpay-wc-admin.php:205
 #, php-format
 msgid "CoolPay sent a payment status for merchant code %1$s (%3$s mode), while earlier ones were for %2$s. It was signed with your callback secret, so it was applied. Use one CoolPay account per store: check the keys in the CoolPay settings."
+msgstr ""
+
+#. translators: 1: current store address, 2: address where the first CoolPay payment session was created.
+#: includes/class-coolpay-wc-admin.php:228
+#, php-format
+msgid "This store now runs at %1$s, but its first CoolPay payment session was created at %2$s. If this is a copy of that store (for example a staging site), it uses the same order reference prefix and CoolPay keys as the original, so CoolPay payment statuses can reach the wrong store: give this copy its own order reference prefix or its own CoolPay account. If the store itself moved to this address, confirm it."
+msgstr ""
+
+#: includes/class-coolpay-wc-admin.php:234
+msgid "The store moved to this address"
 msgstr ""
 
 #: includes/class-coolpay-wc-api.php:186
@@ -160,45 +171,40 @@ msgstr ""
 msgid "QRIS and Virtual Account"
 msgstr ""
 
-#: includes/class-coolpay-wc-checkout-session.php:35
-#: includes/class-coolpay-wc-checkout-session.php:295
+#: includes/class-coolpay-wc-checkout-session.php:38
+#: includes/class-coolpay-wc-checkout-session.php:286
 msgid "Payment with CoolPay is not available right now. Please choose another payment method."
 msgstr ""
 
-#: includes/class-coolpay-wc-checkout-session.php:39
+#: includes/class-coolpay-wc-checkout-session.php:42
 msgid "CoolPay only accepts payments in rupiah (IDR). Please choose another payment method."
 msgstr ""
 
-#: includes/class-coolpay-wc-checkout-session.php:84
-#: includes/class-coolpay-wc-checkout-session.php:275
+#: includes/class-coolpay-wc-checkout-session.php:88
+#: includes/class-coolpay-wc-checkout-session.php:266
 msgid "CoolPay could not start the payment. Please try again."
 msgstr ""
 
-#. translators: 1: CoolPay mode (test or live), 2: date and time the session ends.
-#: includes/class-coolpay-wc-checkout-session.php:120
-#, php-format
-msgid "CoolPay payment session created (%1$s mode). The customer can pay until %2$s."
+#: includes/class-coolpay-wc-checkout-session.php:109
+#: includes/class-coolpay-wc-checkout-session.php:272
+msgid "Your payment is being prepared. Please wait a moment and try again."
 msgstr ""
 
 #. translators: %s: order number.
-#: includes/class-coolpay-wc-checkout-session.php:251
+#: includes/class-coolpay-wc-checkout-session.php:242
 #, php-format
 msgid "Order #%s"
 msgstr ""
 
-#: includes/class-coolpay-wc-checkout-session.php:257
+#: includes/class-coolpay-wc-checkout-session.php:248
 msgid "CoolPay accepts orders from Rp 10.000 to Rp 100.000.000. Please choose another payment method."
 msgstr ""
 
-#: includes/class-coolpay-wc-checkout-session.php:281
-msgid "Your payment is being prepared. Please wait a moment and try again."
-msgstr ""
-
-#: includes/class-coolpay-wc-checkout-session.php:289
+#: includes/class-coolpay-wc-checkout-session.php:280
 msgid "CoolPay cannot process this order. Please choose another payment method."
 msgstr ""
 
-#: includes/class-coolpay-wc-checkout-session.php:292
+#: includes/class-coolpay-wc-checkout-session.php:283
 msgid "We could not connect to CoolPay. Please try again in a moment, or choose another payment method."
 msgstr ""
 
@@ -378,243 +384,259 @@ msgstr ""
 msgid "The order was not found. Please try again."
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:252
-#: includes/class-coolpay-wc-gateway.php:268
-msgid "This order is already paid."
-msgstr ""
-
-#: includes/class-coolpay-wc-gateway.php:254
 #: includes/class-coolpay-wc-gateway.php:270
-msgid "View the order"
-msgstr ""
-
-#: includes/class-coolpay-wc-gateway.php:278
-#: includes/class-coolpay-wc-gateway.php:349
+#: includes/class-coolpay-wc-gateway.php:358
 msgid "The CoolPay payment window is opening. Choose QRIS or a Virtual Account and complete your payment."
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:280
+#: includes/class-coolpay-wc-gateway.php:272
 msgid "Pay now"
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:282
+#: includes/class-coolpay-wc-gateway.php:274
 msgid "Turn on JavaScript in your browser to pay with CoolPay."
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:302
+#: includes/class-coolpay-wc-gateway.php:286
+msgid "This order is already paid."
+msgstr ""
+
+#: includes/class-coolpay-wc-gateway.php:292
+msgid "View the order"
+msgstr ""
+
+#: includes/class-coolpay-wc-gateway.php:311
 msgid "Payment status"
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:305
+#: includes/class-coolpay-wc-gateway.php:314
 msgid "Pay again"
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:318
+#: includes/class-coolpay-wc-gateway.php:327
 msgid "Waiting for payment confirmation from CoolPay. This page updates by itself."
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:319
+#: includes/class-coolpay-wc-gateway.php:328
 msgid "Payment received. Thank you! We are processing your order."
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:320
+#: includes/class-coolpay-wc-gateway.php:329
 msgid "The payment did not go through. You can try to pay again."
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:321
+#: includes/class-coolpay-wc-gateway.php:330
 msgid "The time to pay ran out and the order was cancelled."
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:322
+#: includes/class-coolpay-wc-gateway.php:331
 msgid "Your payment is being checked by the store."
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:323
+#: includes/class-coolpay-wc-gateway.php:332
 msgid "We have not received the payment confirmation yet. If you have paid, the order updates by itself; you can reload this page later."
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:350
+#: includes/class-coolpay-wc-gateway.php:359
 msgid "You closed the payment window. A bill you already chose stays valid until its deadline. Press \"Pay now\" to open it again."
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:351
+#: includes/class-coolpay-wc-gateway.php:360
 msgid "Payment received. Taking you to your order..."
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:352
+#: includes/class-coolpay-wc-gateway.php:361
 msgid "The time to pay this order ran out. Reload this page to get a new bill."
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:353
+#: includes/class-coolpay-wc-gateway.php:362
 msgid "Reload"
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:354
+#: includes/class-coolpay-wc-gateway.php:363
 msgid "The payment window could not be opened. Please try again."
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:355
+#: includes/class-coolpay-wc-gateway.php:364
 msgid "The CoolPay payment script could not be loaded. Check your connection and reload this page."
 msgstr ""
 
 #. translators: %s: the saved secret, masked.
-#: includes/class-coolpay-wc-gateway.php:431
+#: includes/class-coolpay-wc-gateway.php:440
 #, php-format
 msgid "Saved: %s. Leave the field empty to keep it."
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:435
+#: includes/class-coolpay-wc-gateway.php:444
 msgid "Delete"
 msgstr ""
 
 #. translators: %s: field name.
-#: includes/class-coolpay-wc-gateway.php:469
+#: includes/class-coolpay-wc-gateway.php:478
 #, php-format
 msgid "%s has the wrong format and was not saved. Copy it again from the CoolPay dashboard."
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:490
+#: includes/class-coolpay-wc-gateway.php:499
 msgid "The order reference prefix was not saved. Use 1 to 20 letters, digits, -, _, / or ., and end it with a character that is not a digit, for example WC- or TOKO-A-."
 msgstr ""
 
 #. translators: 1: merchant code, 2: mode (test or live).
-#: includes/class-coolpay-wc-gateway.php:507
+#: includes/class-coolpay-wc-gateway.php:516
 #, php-format
 msgid "%1$s (%2$s mode)"
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:515
+#: includes/class-coolpay-wc-gateway.php:524
 msgid "Not known yet"
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:516
+#: includes/class-coolpay-wc-gateway.php:525
 msgid "Taken from the payment statuses CoolPay sends to this store, after their signature is checked. There is nothing to fill in here."
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:552
+#: includes/class-coolpay-wc-gateway.php:561
 msgid "Copy"
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:553
+#: includes/class-coolpay-wc-gateway.php:562
 msgid "Set this URL as the callback URL in the CoolPay dashboard, menu Integration, for test and live. CoolPay sends every payment status to this address; without it, orders are only updated by the check that runs every 10 minutes."
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:574
+#: includes/class-coolpay-wc-gateway.php:583
 msgid "Test connection"
 msgstr ""
 
-#: includes/class-coolpay-wc-gateway.php:576
+#: includes/class-coolpay-wc-gateway.php:586
 msgid "Checks the secret key of the selected mode: the key typed above, or the saved key when the field is empty."
 msgstr ""
 
-#. translators: 1: CoolPay payment reference, 2: amount paid.
-#: includes/class-coolpay-wc-order-adapter.php:133
+#. translators: 1: CoolPay mode (test or live), 2: date and time the session ends.
+#: includes/class-coolpay-wc-order-adapter.php:150
 #, php-format
-msgid "CoolPay sent a LIVE payment for this order (reference %1$s, %2$s), but the store is in test mode, so the order was not changed. This may be real money: check the payment in the CoolPay dashboard, then switch the store to Live or process the order by hand."
+msgid "CoolPay payment session created (%1$s mode). The customer can pay until %2$s."
 msgstr ""
 
 #: includes/class-coolpay-wc-order-adapter.php:178
+msgid "the store is in test mode"
+msgstr ""
+
+#: includes/class-coolpay-wc-order-adapter.php:181
+msgid "the payment belongs to a CoolPay payment session that this order does not know"
+msgstr ""
+
+#: includes/class-coolpay-wc-order-adapter.php:184
+msgid "this order has no live CoolPay payment session from this store"
+msgstr ""
+
+#. translators: 1: CoolPay payment reference, 2: amount paid, 3: why it was not applied.
+#: includes/class-coolpay-wc-order-adapter.php:189
+#, php-format
+msgid "CoolPay sent a LIVE payment for this order (reference %1$s, %2$s), but it was not applied: %3$s. The order status was not changed, and the order will not be cancelled automatically. This may be real money: check the payment in the CoolPay dashboard and process the order by hand."
+msgstr ""
+
+#: includes/class-coolpay-wc-order-adapter.php:255
 msgid "(confirmed by a CoolPay status check)"
 msgstr ""
 
 #. translators: 1: payment method, 2: CoolPay payment reference, 3: CoolPay fee.
-#: includes/class-coolpay-wc-order-adapter.php:194
+#: includes/class-coolpay-wc-order-adapter.php:284
 #, php-format
 msgid "CoolPay payment received. Method: %1$s. Reference: %2$s. Fee: %3$s."
 msgstr ""
 
 #. translators: 1: payment method, 2: CoolPay payment reference, 3: amount paid.
-#: includes/class-coolpay-wc-order-adapter.php:212
+#: includes/class-coolpay-wc-order-adapter.php:297
 #, php-format
 msgid "Duplicate payment: CoolPay received another payment for this order, which was already paid. Method: %1$s. Reference: %2$s. Amount: %3$s. Return this money to the customer manually."
 msgstr ""
 
 #. translators: 1: CoolPay payment reference, 2: amount paid in rupiah, 3: currency code of the order.
-#: includes/class-coolpay-wc-order-adapter.php:234
+#: includes/class-coolpay-wc-order-adapter.php:318
 #, php-format
 msgid "CoolPay payment %1$s of %2$s was received, but this order is in %3$s and CoolPay only takes rupiah. The order is on hold: check the amount before processing it."
 msgstr ""
 
 #. translators: 1: CoolPay payment reference, 2: amount of the payment, 3: order total.
-#: includes/class-coolpay-wc-order-adapter.php:242
+#: includes/class-coolpay-wc-order-adapter.php:326
 #, php-format
 msgid "CoolPay payment %1$s is for %2$s, but the order total is %3$s. Check the order before processing it."
 msgstr ""
 
 #. translators: %s: CoolPay payment reference.
-#: includes/class-coolpay-wc-order-adapter.php:255
-#, php-format
-msgid "CoolPay payment %s failed. The customer can try to pay again."
-msgstr ""
-
-#. translators: %s: CoolPay payment reference.
-#: includes/class-coolpay-wc-order-adapter.php:263
+#: includes/class-coolpay-wc-order-adapter.php:339
 #, php-format
 msgid "The CoolPay payment time ran out (%s)."
 msgstr ""
 
 #. translators: %s: CoolPay payment reference.
-#: includes/class-coolpay-wc-order-adapter.php:294
+#: includes/class-coolpay-wc-order-adapter.php:362
 #, php-format
 msgid "CoolPay bill %s expired, but the customer can still choose another method until the payment session ends."
 msgstr ""
 
 #. translators: 1: status (failed or expired), 2: CoolPay payment reference.
-#: includes/class-coolpay-wc-order-adapter.php:297
+#: includes/class-coolpay-wc-order-adapter.php:365
 #, php-format
 msgid "CoolPay reported payment %2$s as %1$s after this order was paid. The order is not changed."
 msgstr ""
 
 #. translators: 1: status (failed or expired), 2: CoolPay payment reference, 3: order status.
-#: includes/class-coolpay-wc-order-adapter.php:301
+#: includes/class-coolpay-wc-order-adapter.php:369
 #, php-format
 msgid "CoolPay reported payment %2$s as %1$s while the order is %3$s. The order is not changed."
 msgstr ""
 
 #. translators: %s: CoolPay payment reference.
-#: includes/class-coolpay-wc-order-adapter.php:308
+#: includes/class-coolpay-wc-order-adapter.php:376
 #, php-format
-msgid "A CoolPay callback for payment %s was ignored: its mode (test or live) does not match the secret key in the settings."
+msgid "CoolPay bill %s failed. The order stays pending: the customer can choose another method until the payment session ends."
 msgstr ""
 
-#: includes/class-coolpay-wc-order-adapter.php:334
+#. translators: %s: CoolPay payment reference.
+#: includes/class-coolpay-wc-order-adapter.php:379
+#, php-format
+msgid "The CoolPay payment time ran out (%s), but the order is not cancelled: a live payment for it waits for your review (see the earlier CoolPay note about it)."
+msgstr ""
+
+#: includes/class-coolpay-wc-order-adapter.php:405
 msgid "failed"
 msgstr ""
 
-#: includes/class-coolpay-wc-order-adapter.php:336
+#: includes/class-coolpay-wc-order-adapter.php:407
 msgid "expired"
 msgstr ""
 
-#: includes/class-coolpay-wc-order-adapter.php:338
+#: includes/class-coolpay-wc-order-adapter.php:409
 msgid "paid"
 msgstr ""
 
 #. translators: %s: file path of the other copy of the library.
-#: includes/class-coolpay-wc-plugin.php:194
+#: includes/class-coolpay-wc-plugin.php:210
 #, php-format
 msgid "CoolPay for WooCommerce is using a CoolPay PHP library loaded by another plugin (%s), not its own copy. Payments may behave differently. Deactivate the other plugin that bundles the CoolPay library, or make sure both are up to date."
 msgstr ""
 
-#: includes/class-coolpay-wc-plugin.php:307
+#: includes/class-coolpay-wc-plugin.php:338
 msgid "Settings"
 msgstr ""
 
-#: includes/class-coolpay-wc-plugin.php:315
+#: includes/class-coolpay-wc-plugin.php:346
 msgid "CoolPay for WooCommerce needs WooCommerce. Install and activate WooCommerce first."
 msgstr ""
 
 #. translators: %s: required WooCommerce version.
-#: includes/class-coolpay-wc-plugin.php:323
+#: includes/class-coolpay-wc-plugin.php:354
 #, php-format
 msgid "CoolPay for WooCommerce needs WooCommerce %s or newer."
 msgstr ""
 
-#: includes/class-coolpay-wc-plugin.php:330
+#: includes/class-coolpay-wc-plugin.php:361
 msgid "CoolPay for WooCommerce is incomplete: the vendor folder is missing. Install the plugin from the release zip."
 msgstr ""
 
 #. translators: %s: name of a wp-config.php constant.
-#: includes/class-coolpay-wc-settings.php:248
+#: includes/class-coolpay-wc-settings.php:300
 #, php-format
 msgid "%s in wp-config.php must be an https address (plain http only for localhost). CoolPay is turned off until it is fixed."
 msgstr ""
