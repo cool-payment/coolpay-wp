@@ -79,6 +79,25 @@ final class FaultMatrixTest extends CoolPay_IT_TestCase {
 		return OrderUtil::custom_orders_table_usage_is_enabled() ? 'WooCommerce order tables (HPOS)' : 'WordPress posts table';
 	}
 
+	/**
+	 * Sets the order's last-modified time a minute back, as for a callback that arrives a while after the order was
+	 * last changed. With the order tables (HPOS), WooCommerce rewrites the order row on a meta change only when the
+	 * row was last modified before the current second: without this, whether that write happens depends on a second
+	 * boundary in a fast test.
+	 *
+	 * @param int $order_id Order ID.
+	 */
+	private static function last_changed_a_minute_ago( $order_id ) {
+		global $wpdb;
+		$gmt = gmdate( 'Y-m-d H:i:s', time() - 60 );
+		if ( OrderUtil::custom_orders_table_usage_is_enabled() ) {
+			$wpdb->update( $wpdb->prefix . 'wc_orders', array( 'date_updated_gmt' => $gmt ), array( 'id' => $order_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		} else {
+			$wpdb->update( $wpdb->posts, array( 'post_modified_gmt' => $gmt, 'post_modified' => get_date_from_gmt( $gmt ) ), array( 'ID' => $order_id ) ); // phpcs:ignore WordPress.DB.DirectDatabaseQuery
+		}
+		CoolPay_WC_Order_Store::fresh_order( $order_id );
+	}
+
 	public function test_a_payment_converges_after_any_single_failed_write(): void {
 		$this->matrix( 'payment', array( 'callback', 'poll', 'pay page' ) );
 	}
@@ -168,6 +187,7 @@ final class FaultMatrixTest extends CoolPay_IT_TestCase {
 		$this->pay( $session['id'], $reference, array( 'amount' => $amount ) );
 		$this->mails             = array();
 		$this->duplicate_actions = 0;
+		self::last_changed_a_minute_ago( $order_id );
 
 		$this->fault->arm( $fail_at );
 		$attempt1 = $this->attempt( $first, $order_id, $session, $reference, $amount );
