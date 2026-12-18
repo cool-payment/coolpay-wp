@@ -85,12 +85,13 @@ Aturan status yang perlu Anda ketahui:
 - **Uang sungguhan tidak pernah dibatalkan berdasarkan dugaan.** Pembayaran yang terlambat masih bisa masuk, jadi sesi dianggap berakhir paling cepat 2 menit setelah batas waktunya sendiri, juga bila CoolPay sudah menyebutnya kedaluwarsa. Sesi live tidak bisa dibaca selama toko di mode uji: pesanan dengan sesi seperti itu tidak pernah dibatalkan otomatis dan diperiksa lagi setelah toko kembali ke mode live. Aturan yang sama dipakai saat WooCommerce membatalkan pesanan yang belum dibayar (pengaturan tahan stok).
 - **Tagihan gagal** hanya dicatat di catatan pesanan. Pesanan tetap *Pembayaran tertunda* (tidak menjadi *Gagal*, tidak ada e-mail pesanan gagal), dan pelanggan bisa memilih metode lain selama sesi pembayarannya masih berjalan.
 - **Sesi baru tidak pernah hilang.** Sesi pembayaran baru disimpan di bawah kunci pesanan, pada data pesanan yang baru dimuat, jadi pemeriksaan status yang berjalan bersamaan tidak bisa menghapusnya. Jika pesanan sudah tidak menunggu pembayaran saat itu, sesinya tetap dicatat, tetapi jendela pembayaran tidak dibuka: pelanggan melihat status pesanan yang sebenarnya.
-- **Pembayaran dianggap tercatat hanya setelah WooCommerce benar-benar menandai pesanan lunas**, dan baru setelah itu sesinya dianggap selesai. Jika langkah ini gagal (pesanan sedang dikunci, gangguan database, plugin lain error saat pesanan ditandai lunas), callback dijawab error supaya CoolPay mengirim ulang, lalu callback atau pemeriksaan berikutnya menyelesaikan pembayaran itu tanpa catatan ganda. Selama itu pesanan tetap diperiksa, pelanggan tidak diminta membayar lagi, dan pesanan tidak pernah dibatalkan, baik oleh plugin maupun oleh pembatalan otomatis WooCommerce.
+- **Pembayaran dianggap tercatat hanya jika pesanan itu sendiri menyimpan hasilnya.** WooCommerce harus sudah menandai pesanan lunas dengan pembayaran itu (dibaca lagi dari database), lalu plugin mencatat pembayaran itu selesai. Baru setelah itu sesinya dianggap selesai. Tanda bahwa sebuah callback pernah diterima tidak pernah dianggap bukti. Jika langkah ini terputus (pesanan sedang dikunci, satu penulisan ke database gagal, plugin lain error saat pesanan ditandai lunas), callback dijawab error supaya CoolPay mengirim ulang, lalu callback, pengecekan cadangan, atau halaman bayar berikutnya menyelesaikan pembayaran itu. Selama itu pesanan tetap diperiksa, pelanggan tidak diminta membayar lagi, dan pesanan tidak pernah dibatalkan, baik oleh plugin maupun oleh pembatalan otomatis WooCommerce. Ini diuji untuk setiap penulisan ke database saat pembayaran dicatat, satu per satu, juga untuk pembayaran ganda dan pesanan yang ditahan: hasil akhirnya selalu pesanan lunas satu kali, satu catatan "Pembayaran CoolPay diterima", setiap e-mail pesanan satu kali, dan tidak ada sesi pembayaran baru. Di luar kendali plugin: jika penyimpanan status oleh WooCommerce sendiri yang gagal, catatan WooCommerce "Pembayaran melalui ..." bisa muncul dua kali; jika penulisan stok atau catatan milik WooCommerce yang gagal, WooCommerce tidak mengulanginya.
 - **Pembayaran yang datang terlambat tetap menang**: pesanan *Dibatalkan*, atau yang Anda ubah menjadi *Gagal*, menjadi *Sedang diproses* jika CoolPay mengonfirmasi pembayarannya.
 - **Status gagal atau kedaluwarsa setelah pesanan dibayar** tidak mengubah apa pun.
 - **Nominal berbeda** dengan total pesanan: pesanan ditahan (*Ditahan*) dengan catatan. Periksa sebelum mengirim barang.
 - **Pesanan bukan rupiah** (mata uangnya diubah setelah sesi dibuat): pembayaran yang masuk menahan pesanan (*Ditahan*) dengan catatan, tidak pernah melunasinya.
 - **Pembayaran ganda** (pembayaran kedua untuk pesanan yang sudah dibayar): dicatat di catatan pesanan dan memicu action `coolpay_duplicate_payment`. Status pesanan tidak berubah. Kembalikan uangnya ke pelanggan secara manual.
+- **Data CoolPay milik satu pesanan.** Klaim pembayaran dan setiap sesi terikat pada pesanan tempat keduanya dibuat (ID pesanan dan `merchant_ref`). Jika data pesanan disalin ke pesanan lain (plugin duplikasi pesanan, impor, perpanjangan langganan), data CoolPay salinan itu diabaikan di pesanan baru: tidak melunasi, tidak menahan, dan tidak melanjutkan pembayaran apa pun, di jalur mana pun (callback, pengecekan cadangan, halaman status, halaman bayar). Pesanan salinan mendapat sesi pembayarannya sendiri. Perpanjangan dan langganan ulang WooCommerce Subscriptions tidak menyalin data CoolPay.
 - **Pengembalian dana** tidak dilakukan dari WooCommerce. Kembalikan uang ke pelanggan sendiri, lalu catat sebagai pengembalian dana manual di pesanan.
 
 ## Uji coba di sandbox
@@ -121,7 +122,7 @@ Callback CoolPay tidak sampai ke server Anda. Penyebab yang sering terjadi:
 - URL callback di dashboard CoolPay salah atau masih alamat lama. Samakan dengan URL di pengaturan plugin.
 - Callback secret di plugin berbeda dengan di dashboard. Di log CoolPay tercatat "no saved callback secret verifies the signature".
 
-Pengecekan cadangan setiap 10 menit tetap memperbarui pesanan seperti ini, selama WP-Cron atau Action Scheduler berjalan. Yang dicek hanya pesanan yang sesinya masih bisa berubah, mulai dari yang paling lama tidak dicek. Riwayat pengiriman callback bisa dilihat di dashboard CoolPay, menu **Callback**.
+Pengecekan cadangan setiap 10 menit tetap memperbarui pesanan seperti ini, selama WP-Cron atau Action Scheduler berjalan. Yang dicek hanya pesanan yang sesinya masih bisa berubah, mulai dari yang paling lama tidak dicek, sampai 30 hari setelah sesi terakhirnya berakhir. Batas ini dihitung dari sesi, bukan dari tanggal pesanan: pesanan lama yang mendapat sesi baru ikut dicek lagi. Pesanan yang pembayarannya sudah diterima tetapi belum selesai dicatat tetap dicek sampai selesai. Pesanan *Ditahan* tidak dibaca, tetapi tetap ada di antrean pada urutan paling belakang; jika Anda mengembalikannya ke *Pembayaran tertunda*, pesanan itu dicek paling dulu. Riwayat pengiriman callback bisa dilihat di dashboard CoolPay, menu **Callback**.
 
 **"Tes koneksi" gagal**
 
@@ -139,13 +140,17 @@ Aktifkan **Log debug**, ulangi langkahnya, lalu buka WooCommerce, Status, Log da
 
 ## Hook untuk pengembang
 
-- `do_action( 'coolpay_duplicate_payment', WC_Order $order, array $event )`: pembayaran kedua untuk pesanan yang sudah dibayar.
+- `do_action( 'coolpay_duplicate_payment', WC_Order $order, array $event )`: pembayaran kedua untuk pesanan yang sudah dibayar, sekali per pembayaran, saat pembayaran itu tercatat di pesanan.
 
 ## Pengembangan
 
 ```bash
 composer install                 # memakai ../coolpay-php lewat path repository
 vendor/bin/phpunit               # unit test
+COOLPAY_WP_PATH=/path/ke/wordpress vendor/bin/phpunit -c phpunit-integration.xml.dist
+                                 # integration test di situs WordPress uji (WooCommerce dan plugin ini aktif, mode uji):
+                                 # pembayaran, salinan pesanan, antrean pengecekan, dan matriks gangguan database;
+                                 # COOLPAY_IT_STORAGE=posts memakai tabel posts untuk pesanan (hanya di proses tes itu)
 vendor/bin/phpcs                 # WordPress-Extra + PHPCompatibilityWP (PHP 7.4+)
 bin/build-zip.sh                 # dist/coolpay-for-woocommerce-<versi>.zip
 ```
