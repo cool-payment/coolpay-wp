@@ -62,7 +62,9 @@ test('block checkout, BCA virtual account paid in the sandbox simulator', async 
   const o = order(id);
   expect(o.status).toBe('processing');
   expect(o.transaction_id).toBe(reference);
-  expect(o.meta._coolpay_paid_reference).toBe(reference);
+  // The claim of the payment is bound to this order (ID and merchant_ref) and recorded once the order was marked paid.
+  expect(o.meta._coolpay_claim).toMatchObject({ reference, order_id: Number(id), merchant_ref: `WC-${id}`, recorded: true });
+  expect(Number(o.meta._coolpay_order_id)).toBe(Number(id));
   expect(o.notes.join('\n')).toContain(`Referensi: ${reference}`);
   expect(o.notes.join('\n')).toContain('BCA Virtual Account');
 
