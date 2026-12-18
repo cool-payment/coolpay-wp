@@ -178,6 +178,26 @@ final class CoolPay_WC_Session_Payload {
 	}
 
 	/**
+	 * Whether a merchant_ref was made for an order: it ends with the order ID, after a prefix that ends with a
+	 * character that is not a digit (see merchant_ref() and prefix_is_valid()). Any prefix counts, so a reference
+	 * made before the prefix was changed still names its order; `WC-212` never names order 12 or 2120.
+	 *
+	 * @param string $merchant_ref merchant_ref.
+	 * @param int    $order_id     Order ID.
+	 * @return bool
+	 */
+	public static function names_order( $merchant_ref, $order_id ) {
+		$merchant_ref = (string) $merchant_ref;
+		$id           = (string) (int) $order_id;
+		if ( (int) $order_id <= 0 || '' === $merchant_ref ) {
+			return false;
+		}
+		$prefix_length = strlen( $merchant_ref ) - strlen( $id );
+		return $prefix_length >= 0 && substr( $merchant_ref, $prefix_length ) === $id
+			&& ( 0 === $prefix_length || ! ctype_digit( $merchant_ref[ $prefix_length - 1 ] ) );
+	}
+
+	/**
 	 * Whether a prefix can be used: 1 to 20 letters, digits, `-`, `_`, `/`, or `.`, ending with a character that is
 	 * not a digit (so `WC-1` + `23` can never equal `WC-` + `123`).
 	 *

@@ -14,9 +14,13 @@ defined( 'ABSPATH' ) || exit;
  * Rules (docs/popup-checkout.md section 7 of the CoolPay API):
  * - an event acts only when its mode (sandbox flag, and for a callback the mode of the verifying secret) is the
  *   active mode of the store, and only on an order with a CoolPay session of that mode created by this site;
+ * - an event acts only on the order its merchant_ref belongs to (the merchant_ref of one of the order's own
+ *   sessions): CoolPay data copied to another order never pays that copy;
  * - a result read from a checkout session counts only when that session is one of the order's sessions;
- * - each (reference, status) is processed once, except a payment that was claimed but not marked paid yet (a fault
- *   between the two steps): its next delivery or read finishes it (`resume`), so it is never a replay or a duplicate;
+ * - a payment is answered as already applied only from what the order itself holds for that reference: paid in
+ *   WooCommerce with it, a recorded hold, or a recorded duplicate payment. Nothing else (no event key) counts: a
+ *   payment whose recording was cut short by a fault is processed again, and a payment that was claimed but not
+ *   marked paid yet is finished (`resume`), never answered as a replay or a duplicate;
  * - CoolPay takes rupiah only: a PAID payment for an order in another currency puts it on hold, never completes it;
  * - a PAID payment completes the order, also after the order was failed or cancelled (a late payment wins);
  * - a second PAID payment with another reference on a paid order is a duplicate payment, flagged for a manual refund;
@@ -39,7 +43,7 @@ final class CoolPay_WC_Payment_State {
 	const STATUS_EXPIRED = 'EXPIRED';
 
 	/**
-	 * The idempotency key of an event.
+	 * The key of an event (status and reference), for the staff note of a live payment that was not applied.
 	 *
 	 * @param array $event Event with `reference` and `status`.
 	 * @return string
@@ -51,93 +55,119 @@ final class CoolPay_WC_Payment_State {
 	/**
 	 * Decides the effect of one event on an order.
 	 *
-	 * @param array $order  `status` (WooCommerce status without `wc-`), `paid` (bool: really paid),
-	 *                      `paid_reference` (string|null), `unfinished_reference` (string: claimed, not marked paid yet),
-	 *                      `amount` (int rupiah), `currency` (the order's own currency), `sessions` (see
-	 *                      CoolPay_WC_Sessions), `processed` (list of event keys), `live_payment_review` (bool: a
-	 *                      verified live payment was not applied and waits for staff), `session_ended` (bool|null, only
-	 *                      for EXPIRED: whether all sessions have ended).
-	 * @param array $event  `status` (PAID|FAILED|EXPIRED), `reference`, `amount` (int), `sandbox` (bool), `mode` (only for a callback: the mode of the callback
-	 *                      secret that verified it), `session_id` (only for a result read from a checkout session).
+	 * @param array $order  `status` (WooCommerce status without `wc-`), `paid` (bool: paid in WooCommerce, see
+	 *                      CoolPay_WC_Order_Adapter::is_paid_order()), `paid_reference` (string: the reference of the
+	 *                      order's own claimed payment, '' for none), `transaction_id` (WooCommerce's transaction ID),
+	 *                      `unfinished_reference` (string: claimed, not recorded yet), `amount` (int rupiah), `currency` (the order's own currency),
+	 *                      `sessions` (the order's own sessions, see CoolPay_WC_Sessions), `merchant_refs` (the
+	 *                      merchant_refs of those sessions), `duplicates` (references recorded as duplicate payments),
+	 *                      `mismatch_reference` (reference of the recorded hold), `live_payment_review` (bool: a
+	 *                      verified live payment was not applied and waits for staff), `session_ended` (bool|null,
+	 *                      only for EXPIRED: whether all sessions have ended).
+	 * @param array $event  `status` (PAID|FAILED|EXPIRED), `reference`, `merchant_ref`, `amount` (int), `sandbox` (bool),
+	 *                      `mode` (only for a callback: the mode of the callback secret that verified it), `session_id`
+	 *                      (only for a result read from a checkout session).
 	 * @param array $config `mode` (`sandbox`|`live`: the active mode of the store).
-	 * @return array `action` (one of the constants), `reason` (a stable code), `record` (bool: remember the event key).
+	 * @return array `action` (one of the constants) and `reason` (a stable code).
 	 */
 	public static function decide( array $order, array $event, array $config ) {
 		// An event acts only in the active mode of the store: a test payment can never pay an order of a live store.
 		$event_sandbox = isset( $event['sandbox'] ) && is_bool( $event['sandbox'] ) ? $event['sandbox'] : null;
 		$config_mode   = (string) ( $config['mode'] ?? '' );
 		if ( null === $event_sandbox || ! in_array( $config_mode, array( 'sandbox', 'live' ), true ) || ( 'sandbox' === $config_mode ) !== $event_sandbox ) {
-			return self::result( self::IGNORE, 'mode_mismatch', false );
+			return self::result( self::IGNORE, 'mode_mismatch' );
 		}
 		if ( isset( $event['mode'] ) && $event['mode'] !== $config_mode ) {
-			return self::result( self::IGNORE, 'mode_mismatch', false );
+			return self::result( self::IGNORE, 'mode_mismatch' );
 		}
 		// Only an order with a CoolPay session of this mode, created by this site, can be changed by CoolPay.
 		$sessions = CoolPay_WC_Sessions::normalize( $order['sessions'] ?? array() );
 		if ( array() === $sessions ) {
-			return self::result( self::IGNORE, 'no_session', false );
+			return self::result( self::IGNORE, 'no_session' );
 		}
 		if ( ! CoolPay_WC_Sessions::has( $sessions, $config_mode ) ) {
-			return self::result( self::IGNORE, 'mode_mismatch', false );
+			return self::result( self::IGNORE, 'mode_mismatch' );
 		}
 		if ( isset( $event['session_id'] ) && ! in_array( (string) $event['session_id'], CoolPay_WC_Sessions::ids( $sessions ), true ) ) {
-			return self::result( self::IGNORE, 'stale_session', false );
+			return self::result( self::IGNORE, 'stale_session' );
+		}
+		// Only the order the payment was made for: its merchant_ref is the one of a session of this very order.
+		if ( ! in_array( (string) ( $event['merchant_ref'] ?? '' ), array_map( 'strval', (array) ( $order['merchant_refs'] ?? array() ) ), true ) ) {
+			return self::result( self::IGNORE, 'other_order' );
 		}
 
 		$status     = strtoupper( (string) ( $event['status'] ?? '' ) );
+		$reference  = (string) ( $event['reference'] ?? '' );
 		$unfinished = (string) ( $order['unfinished_reference'] ?? '' );
-		if ( self::STATUS_PAID === $status && '' !== $unfinished && (string) ( $event['reference'] ?? '' ) === $unfinished ) {
-			// Claimed earlier, but the order was not marked paid (a fault in between): finish it, once.
-			return self::result( self::COMPLETE, 'resume', false );
-		}
-
-		if ( in_array( self::event_key( $event ), (array) ( $order['processed'] ?? array() ), true ) ) {
-			return self::result( self::IGNORE, 'replay', false );
-		}
-
 		// A claimed payment counts as a payment here: another one is a duplicate, and nothing cancels the order.
 		$paid = ! empty( $order['paid'] ) || '' !== $unfinished;
 
 		if ( self::STATUS_PAID === $status ) {
+			if ( self::holds_outcome( $order, $reference ) ) {
+				// The order holds this payment already: paid with it, held for it, or flagged as a duplicate.
+				return self::result( self::IGNORE, 'replay' );
+			}
+			if ( '' !== $unfinished && $unfinished === $reference ) {
+				// Claimed earlier, but the order was not marked paid (a fault in between): finish it, once.
+				return self::result( self::COMPLETE, 'resume' );
+			}
 			if ( 'IDR' !== strtoupper( (string) ( $order['currency'] ?? '' ) ) ) {
-				return self::result( self::HOLD, 'currency_mismatch', true );
+				return self::result( self::HOLD, 'currency_mismatch' );
 			}
 			if ( $paid ) {
-				$paid_reference = (string) ( $order['paid_reference'] ?? '' );
-				if ( '' !== $paid_reference && $paid_reference === (string) $event['reference'] ) {
-					return self::result( self::IGNORE, 'already_paid', true );
-				}
-				return self::result( self::DUPLICATE, 'duplicate_payment', true );
+				return self::result( self::DUPLICATE, 'duplicate_payment' );
 			}
 			if ( ! isset( $event['amount'] ) || (int) $event['amount'] !== (int) $order['amount']
 				|| ! CoolPay_WC_Sessions::has( $sessions, $config_mode, (int) $event['amount'] ) ) {
-				return self::result( self::HOLD, 'amount_mismatch', true );
+				return self::result( self::HOLD, 'amount_mismatch' );
 			}
-			return self::result( self::COMPLETE, 'paid', true );
+			return self::result( self::COMPLETE, 'paid' );
 		}
 
 		if ( self::STATUS_FAILED === $status || self::STATUS_EXPIRED === $status ) {
 			if ( $paid ) {
-				return self::result( self::NOTE, 'late_after_paid', true );
+				return self::result( self::NOTE, 'late_after_paid' );
 			}
 			if ( 'pending' !== ( $order['status'] ?? '' ) ) {
-				return self::result( self::NOTE, 'not_pending', true );
+				return self::result( self::NOTE, 'not_pending' );
 			}
 			if ( self::STATUS_FAILED === $status ) {
 				// One bill failed; the customer can still pay with another method in the same session.
-				return self::result( self::NOTE, 'bill_failed', true );
+				return self::result( self::NOTE, 'bill_failed' );
 			}
 			if ( true !== ( $order['session_ended'] ?? null ) ) {
-				return self::result( self::NOTE, 'session_open', true );
+				return self::result( self::NOTE, 'session_open' );
 			}
 			if ( ! empty( $order['live_payment_review'] ) ) {
 				// Staff decide about an order with a live payment that was not applied.
-				return self::result( self::NOTE, 'staff_review', true );
+				return self::result( self::NOTE, 'staff_review' );
 			}
-			return self::result( self::CANCEL, 'expired', true );
+			return self::result( self::CANCEL, 'expired' );
 		}
 
-		return self::result( self::IGNORE, 'unknown_status', false );
+		return self::result( self::IGNORE, 'unknown_status' );
+	}
+
+	/**
+	 * Whether the order itself holds the outcome of a payment: paid in WooCommerce with that reference (its recorded
+	 * claim, or WooCommerce's transaction ID), a hold recorded for it, or a duplicate payment recorded for it.
+	 * Only then is a payment answered as applied, and only then is its session settled.
+	 *
+	 * @param array  $order     State (see decide()).
+	 * @param string $reference CoolPay payment reference.
+	 * @return bool
+	 */
+	public static function holds_outcome( array $order, $reference ) {
+		$reference = (string) $reference;
+		if ( '' === $reference ) {
+			return false;
+		}
+		if ( ! empty( $order['paid'] ) && (string) ( $order['unfinished_reference'] ?? '' ) !== $reference
+			&& ( (string) ( $order['paid_reference'] ?? '' ) === $reference || (string) ( $order['transaction_id'] ?? '' ) === $reference ) ) {
+			return true;
+		}
+		return (string) ( $order['mismatch_reference'] ?? '' ) === $reference
+			|| in_array( $reference, array_map( 'strval', (array) ( $order['duplicates'] ?? array() ) ), true );
 	}
 
 	/**
@@ -168,14 +198,12 @@ final class CoolPay_WC_Payment_State {
 	 *
 	 * @param string $action Action.
 	 * @param string $reason Reason code.
-	 * @param bool   $record Whether to remember the event key.
 	 * @return array
 	 */
-	private static function result( $action, $reason, $record ) {
+	private static function result( $action, $reason ) {
 		return array(
 			'action' => $action,
 			'reason' => $reason,
-			'record' => $record,
 		);
 	}
 }

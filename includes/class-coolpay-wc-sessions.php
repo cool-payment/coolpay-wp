@@ -10,7 +10,8 @@ defined( 'ABSPATH' ) || exit;
 /**
  * Every checkout session created for an order, oldest first, as plain arrays: `id`, `mode` (`sandbox`|`live`),
  * `amount` (int rupiah), `expires_at` (Unix time), `attempt` (int), `status` (`open`, `completed`, `expired`: the
- * last status read from CoolPay; `open` until a read says otherwise).
+ * last status read from CoolPay; `open` until a read says otherwise), `order_id` and `merchant_ref` (the order the
+ * session was created on; see owned()).
  *
  * A new session is created when the stored one has under 20 minutes left, but the bills of the older session stay
  * payable until its own `expires_at`. So every session counts: a payment on any of them pays the order, and the order
@@ -51,15 +52,54 @@ final class CoolPay_WC_Sessions {
 			}
 			$status = (string) ( $session['status'] ?? self::OPEN );
 			$out[]  = array(
-				'id'         => $session['id'],
-				'mode'       => 'live' === ( $session['mode'] ?? '' ) ? 'live' : 'sandbox',
-				'amount'     => (int) ( $session['amount'] ?? 0 ),
-				'expires_at' => (int) ( $session['expires_at'] ?? 0 ),
-				'attempt'    => (int) ( $session['attempt'] ?? 0 ),
-				'status'     => in_array( $status, array( self::OPEN, self::COMPLETED, self::EXPIRED ), true ) ? $status : self::OPEN,
+				'id'           => $session['id'],
+				'mode'         => 'live' === ( $session['mode'] ?? '' ) ? 'live' : 'sandbox',
+				'amount'       => (int) ( $session['amount'] ?? 0 ),
+				'expires_at'   => (int) ( $session['expires_at'] ?? 0 ),
+				'attempt'      => (int) ( $session['attempt'] ?? 0 ),
+				'status'       => in_array( $status, array( self::OPEN, self::COMPLETED, self::EXPIRED ), true ) ? $status : self::OPEN,
+				'order_id'     => (int) ( $session['order_id'] ?? 0 ),
+				'merchant_ref' => is_string( $session['merchant_ref'] ?? null ) ? $session['merchant_ref'] : '',
 			);
 		}
 		return $out;
+	}
+
+	/**
+	 * The sessions that belong to an order: created on that order (`order_id`) with a merchant_ref made for it.
+	 * Sessions copied from another order (order duplication, import, subscription renewals that copy order meta) are
+	 * left out, so they never pay, block, or keep the order. A session stored before sessions carried their order
+	 * (no `order_id`) is kept only when `$unbound` names the merchant_ref proven to be the order's own; it then gets
+	 * that merchant_ref.
+	 *
+	 * @param array  $sessions Sessions.
+	 * @param int    $order_id Order ID.
+	 * @param string $unbound  merchant_ref for sessions stored without their order, or '' to leave them out.
+	 * @return array
+	 */
+	public static function owned( array $sessions, $order_id, $unbound = '' ) {
+		$out = array();
+		foreach ( self::normalize( $sessions ) as $session ) {
+			if ( 0 === $session['order_id'] && '' === $session['merchant_ref'] && '' !== $unbound ) {
+				$session['order_id']     = (int) $order_id;
+				$session['merchant_ref'] = (string) $unbound;
+			}
+			if ( (int) $order_id === $session['order_id'] && CoolPay_WC_Session_Payload::names_order( $session['merchant_ref'], $order_id ) ) {
+				$out[] = $session;
+			}
+		}
+		return $out;
+	}
+
+	/**
+	 * The latest end time of the sessions (0 without sessions).
+	 *
+	 * @param array $sessions Sessions.
+	 * @return int
+	 */
+	public static function latest_end( array $sessions ) {
+		$ends = array_column( self::normalize( $sessions ), 'expires_at' );
+		return array() === $ends ? 0 : (int) max( $ends );
 	}
 
 	/**

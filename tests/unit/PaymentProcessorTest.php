@@ -818,7 +818,7 @@ final class PaymentProcessorTest extends TestCase {
 		$this->assertTrue( $this->order->state['paid'] );
 		$this->assertSame( 'processing', $this->order->state['status'] );
 		$this->assertSame( 1, $this->paid_notes( 'TEST-0040' ) );
-		$this->assertCount( 1, array_keys( $this->order->state['processed'], CoolPay_WC_Payment_State::event_key( json_decode( $body, true ) ), true ), 'one event key' );
+		$this->assertSame( array(), $this->order->state['processed'], 'a payment writes no event key: the order holds its outcome' );
 
 		// Now it is fully applied: a third delivery is a plain replay.
 		$this->assertSame( 'replay', $this->send( $body )['body']['reason'] );
@@ -962,5 +962,161 @@ final class PaymentProcessorTest extends TestCase {
 		// The customer already paid: a new session is recorded but never opened for payment.
 		$result = $this->processor->store_session( 21, $this->new_session( 'sess-B' ), array( 'token' => 'tok-B', 'hash' => 'h', 'merchant_ref' => 'WC-21' ) );
 		$this->assertFalse( $result['payable'] );
+	}
+
+	/**
+	 * Every step of recording a payment that can fail on its own, as FakeOrder counters.
+	 *
+	 * @return array
+	 */
+	public function recording_faults(): array {
+		return array(
+			'claim not saved'                 => array( 'fail_claim' ),
+			'note not saved'                  => array( 'fail_note_write' ),
+			'note hook throws after the note' => array( 'fail_note' ),
+			'payment_complete fails'          => array( 'fail_complete' ),
+		);
+	}
+
+	/**
+	 * @dataProvider recording_faults
+	 */
+	public function test_a_fault_at_any_step_of_recording_converges_by_callback( string $fault ): void {
+		$this->order->$fault = 1;
+		$body                = $this->body( 'PAID', 'TEST-0050' );
+
+		$first = $this->send( $body );
+		$this->assertSame( 500, $first['status'] );
+		$this->assertFalse( $this->order->state['paid'] );
+		$this->assertFalse( CoolPay_WC_Payment_State::may_auto_cancel( $this->order->get_state(), 'sandbox', time() + 999999 ) || 'fail_claim' !== $fault && '' === $this->order->get_state()['unfinished_reference'], 'never cancellable once claimed' );
+
+		// The retry processes the payment again (nothing answers "replay" before the order holds it).
+		$retry = $this->send( $body );
+		$this->assertSame( 200, $retry['status'] );
+		$this->assertSame( 'complete', $retry['body']['result'] );
+		$this->assertTrue( $this->order->state['paid'] );
+		$this->assertSame( 'processing', $this->order->state['status'] );
+		$this->assertSame( 1, $this->paid_notes( 'TEST-0050' ) );
+
+		// Only now is it a replay, and the session read afterwards settles the session.
+		$this->assertSame( 'replay', $this->send( $body )['body']['reason'] );
+		$this->assertSame( 'replay', $this->processor->sync_sessions( 21, array( $this->session( 'sess-1', 'completed', 'TEST-0050' ) ) )['reason'] );
+		$this->assertSame( array( 'completed' ), array_column( $this->order->get_state()['sessions'], 'status' ) );
+		$this->assertSame( 1, $this->paid_notes( 'TEST-0050' ) );
+		// The order no longer needs payment: the checkout never offers a new session (see store_session's payable).
+		$this->assertFalse( $this->processor->store_session( 21, $this->new_session( 'sess-B' ), array( 'token' => 'tok-B', 'hash' => 'h', 'merchant_ref' => 'WC-21' ) )['payable'] );
+	}
+
+	/**
+	 * @dataProvider recording_faults
+	 */
+	public function test_a_fault_at_any_step_of_recording_converges_by_status_check( string $fault ): void {
+		$paid                = $this->session( 'sess-1', 'completed', 'TEST-0051' );
+		$this->order->$fault = 1;
+		try {
+			$this->processor->sync_sessions( 21, array( $paid ), 'poll' );
+			$this->fail( 'the fault must reach the caller' );
+		} catch ( Throwable $e ) {
+			$this->assertNotSame( '', $e->getMessage() );
+		}
+		// Never settled while the order does not hold the payment.
+		$this->assertSame( array( 'open' ), array_column( $this->order->get_state()['sessions'], 'status' ) );
+		$this->assertFalse( $this->order->state['paid'] );
+
+		$this->assertSame( 'complete', $this->processor->sync_sessions( 21, array( $paid ), 'poll' )['action'] );
+		$this->assertTrue( $this->order->state['paid'] );
+		$this->assertSame( array( 'completed' ), array_column( $this->order->get_state()['sessions'], 'status' ) );
+		$this->assertSame( 1, $this->paid_notes( 'TEST-0051' ) );
+		$this->assertSame( 'replay', $this->send( $this->body( 'PAID', 'TEST-0051' ) )['body']['reason'] );
+	}
+
+	public function test_duplicate_payment_whose_record_failed_is_recorded_on_retry_with_one_note(): void {
+		$this->send( $this->body( 'PAID', 'TEST-0052' ) );
+		foreach ( array( 'fail_note_write', 'fail_note', 'fail_record' ) as $fault ) {
+			$reference           = 'TEST-DUP-' . $fault;
+			$this->order->$fault = 1;
+			$body                = $this->body( 'PAID', $reference );
+			$this->assertSame( 500, $this->send( $body )['status'], $fault );
+			$this->assertSame( 'duplicate', $this->send( $body )['body']['result'], $fault . ': processed again, never a replay' );
+			$this->assertSame( 'replay', $this->send( $body )['body']['reason'], $fault );
+			$this->assertSame( 1, count( array_keys( $this->order->notes, 'Pembayaran ganda ' . $reference, true ) ), $fault . ': one note' );
+			$this->assertContains( $reference, $this->order->state['duplicates'] );
+		}
+		$this->assertSame( 3, $this->order->duplicate_actions, 'one action per duplicate payment' );
+		$this->assertSame( 'processing', $this->order->state['status'] );
+	}
+
+	public function test_hold_whose_record_failed_is_recorded_on_retry_and_only_then_settles_the_session(): void {
+		$read                       = $this->session( 'sess-1', 'completed', 'TEST-0053' );
+		$read['payment']['amount']  = 50000;
+		$this->order->fail_record   = 1;
+		try {
+			$this->processor->sync_sessions( 21, array( $read ) );
+			$this->fail( 'the fault must reach the caller' );
+		} catch ( RuntimeException $e ) {
+			$this->assertStringContainsString( 'held payment', $e->getMessage() );
+		}
+		$this->assertSame( array( 'open' ), array_column( $this->order->get_state()['sessions'], 'status' ) );
+
+		$this->assertSame( 'hold', $this->processor->sync_sessions( 21, array( $read ) )['action'] );
+		$this->assertSame( 'on-hold', $this->order->state['status'] );
+		$this->assertSame( 'TEST-0053', $this->order->state['mismatch_reference'] );
+		$this->assertSame( array( 'completed' ), array_column( $this->order->get_state()['sessions'], 'status' ) );
+		$this->assertSame( 1, count( array_keys( $this->order->notes, 'hold TEST-0053', true ) ) );
+		$this->assertSame( 'replay', $this->send( $this->body( 'PAID', 'TEST-0053', array( 'amount' => 50000 ) ) )['body']['reason'] );
+	}
+
+	public function test_a_session_read_naming_another_order_never_completes_this_one(): void {
+		foreach ( array(
+			'session' => function ( array $read ) {
+				$read['merchant_ref'] = 'WC-22';
+				return $read;
+			},
+			'payment' => function ( array $read ) {
+				$read['payment']['merchant_ref'] = 'WC-211';
+				return $read;
+			},
+			'missing' => function ( array $read ) {
+				unset( $read['merchant_ref'] );
+				return $read;
+			},
+		) as $case => $tamper ) {
+			$this->assertNull( $this->processor->sync_sessions( 21, array( $tamper( $this->session( 'sess-1', 'completed', 'TEST-0054' ) ) ), 'poll' ), $case );
+			$this->assertFalse( $this->order->state['paid'], $case );
+			$this->assertSame( array( 'open' ), array_column( $this->order->get_state()['sessions'], 'status' ), $case );
+		}
+		$this->assertSame( array(), $this->order->applied );
+		$this->assertStringContainsString( 'another merchant_ref', end( $this->logger->lines )[1] );
+
+		// A callback whose merchant_ref is not one of the order's sessions (a copy found by its copied meta) neither.
+		$this->store->refs['WC-210'] = 21;
+		$this->assertSame( 'other_order', $this->send( $this->body( 'PAID', 'TEST-0054', array( 'merchant_ref' => 'WC-210' ) ) )['body']['reason'] );
+		$this->assertFalse( $this->order->state['paid'] );
+	}
+
+	public function test_live_review_and_copied_meta_belong_to_one_order(): void {
+		// A live payment waiting for staff on order 212 never blocks a copy of its meta on order 213.
+		$this->assertTrue( CoolPay_WC_Order_Adapter::live_review_in( array( 'IGNORED_LIVE:212:PAID:LIVE-1' ), 212, false ) );
+		$this->assertFalse( CoolPay_WC_Order_Adapter::live_review_in( array( 'IGNORED_LIVE:212:PAID:LIVE-1' ), 213, true ) );
+		// A key stored before keys carried their order counts only for the order whose own data it is.
+		$this->assertTrue( CoolPay_WC_Order_Adapter::live_review_in( array( 'IGNORED_LIVE:PAID:LIVE-1' ), 212, true ) );
+		$this->assertFalse( CoolPay_WC_Order_Adapter::live_review_in( array( 'IGNORED_LIVE:PAID:LIVE-1' ), 213, false ) );
+		$this->assertFalse( CoolPay_WC_Order_Adapter::live_review_in( array( 'PAID:TEST-1', 'IGNORED_LIVE:x' ), 212, true ) );
+
+		// WooCommerce Subscriptions copies order meta to renewal orders: never the CoolPay meta (both data shapes).
+		$this->assertSame(
+			array( '_billing_phone' => '0812', 'note' => 'x' ),
+			CoolPay_WC_Order_Adapter::without_coolpay_meta( array( '_billing_phone' => '0812', '_coolpay_claim' => array( 'reference' => 'T' ), '_coolpay_sessions' => array(), 'note' => 'x' ) )
+		);
+		$this->assertSame(
+			array( array( 'meta_key' => '_billing_phone', 'meta_value' => '0812' ) ),
+			CoolPay_WC_Order_Adapter::without_coolpay_meta(
+				array(
+					array( 'meta_key' => '_coolpay_session_id', 'meta_value' => 'cs_1' ),
+					array( 'meta_key' => '_billing_phone', 'meta_value' => '0812' ),
+				)
+			)
+		);
+		$this->assertSame( 'kept', CoolPay_WC_Order_Adapter::without_coolpay_meta( 'kept' ) );
 	}
 }

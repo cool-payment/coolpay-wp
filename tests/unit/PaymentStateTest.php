@@ -35,7 +35,7 @@ final class PaymentStateTest extends TestCase {
 				'amount'         => 60000,
 				'currency'       => 'IDR',
 				'sessions'       => null === $mode ? array() : array( $this->session( 'sess-1', $mode ) ),
-				'processed'      => array(),
+				'merchant_refs'  => null === $mode ? array() : array( 'WC-21' ),
 			),
 			$overrides
 		);
@@ -57,6 +57,8 @@ final class PaymentStateTest extends TestCase {
 			'expires_at' => time() + 3600,
 			'attempt'    => 1,
 			'status'     => 'open',
+			'order_id'   => 21,
+			'merchant_ref' => 'WC-21',
 		);
 	}
 
@@ -73,6 +75,7 @@ final class PaymentStateTest extends TestCase {
 			array(
 				'status'        => $status,
 				'reference'     => $reference,
+				'merchant_ref'  => 'WC-21',
 				'amount'        => 60000,
 				'sandbox'       => true,
 				'merchant_code' => 'MRC-7606899',
@@ -95,7 +98,6 @@ final class PaymentStateTest extends TestCase {
 	public function test_paid_completes_a_pending_order(): void {
 		$decision = CoolPay_WC_Payment_State::decide( $this->order(), $this->event( 'PAID' ), self::CONFIG );
 		$this->assertDecision( 'complete', 'paid', $decision );
-		$this->assertTrue( $decision['record'] );
 	}
 
 	public function test_late_paid_wins_over_cancelled_and_failed_orders(): void {
@@ -109,7 +111,6 @@ final class PaymentStateTest extends TestCase {
 				'status'         => 'processing',
 				'paid'           => true,
 				'paid_reference' => 'TEST-0007',
-				'processed'      => array( 'PAID:TEST-0007' ),
 			)
 		);
 		$this->assertDecision( 'duplicate', 'duplicate_payment', CoolPay_WC_Payment_State::decide( $paid, $this->event( 'PAID', 'TEST-0008' ), self::CONFIG ) );
@@ -123,14 +124,71 @@ final class PaymentStateTest extends TestCase {
 				'paid_reference' => 'TEST-0007',
 			)
 		);
-		$this->assertDecision( 'ignore', 'already_paid', CoolPay_WC_Payment_State::decide( $paid, $this->event( 'PAID' ), self::CONFIG ) );
+		$this->assertDecision( 'ignore', 'replay', CoolPay_WC_Payment_State::decide( $paid, $this->event( 'PAID' ), self::CONFIG ) );
+		// Paid in WooCommerce with this reference as its transaction ID (no claim stored): the same.
+		$legacy = $this->order(
+			array(
+				'status'         => 'processing',
+				'paid'           => true,
+				'transaction_id' => 'TEST-0007',
+			)
+		);
+		$this->assertDecision( 'ignore', 'replay', CoolPay_WC_Payment_State::decide( $legacy, $this->event( 'PAID' ), self::CONFIG ) );
+		$this->assertDecision( 'duplicate', 'duplicate_payment', CoolPay_WC_Payment_State::decide( $legacy, $this->event( 'PAID', 'TEST-0008' ), self::CONFIG ) );
 	}
 
-	public function test_replayed_event_is_ignored(): void {
-		$order    = $this->order( array( 'processed' => array( 'FAILED:TEST-0007' ) ) );
-		$decision = CoolPay_WC_Payment_State::decide( $order, $this->event( 'FAILED' ), self::CONFIG );
-		$this->assertDecision( 'ignore', 'replay', $decision );
-		$this->assertFalse( $decision['record'] );
+	public function test_event_key_alone_is_never_proof_that_a_payment_was_recorded(): void {
+		// Event keys of an earlier attempt that was cut short, nothing else recorded: the payment is processed again.
+		$cut = $this->order( array( 'processed' => array( 'PAID:TEST-0007', 'FAILED:TEST-0007', 'EXPIRED:session-sess-1' ) ) );
+		$this->assertDecision( 'complete', 'paid', CoolPay_WC_Payment_State::decide( $cut, $this->event( 'PAID' ), self::CONFIG ) );
+		$this->assertDecision( 'cancel', 'expired', CoolPay_WC_Payment_State::decide( $cut + array( 'session_ended' => true ), $this->event( 'EXPIRED', 'session-sess-1' ), self::CONFIG ) );
+		// A claim that WooCommerce did not mark paid: finished, never a replay.
+		$claimed = $this->order( array( 'paid_reference' => 'TEST-0007', 'unfinished_reference' => 'TEST-0007' ) );
+		$this->assertDecision( 'complete', 'resume', CoolPay_WC_Payment_State::decide( $claimed, $this->event( 'PAID' ), self::CONFIG ) );
+	}
+
+	public function test_replay_only_when_the_order_holds_the_outcome(): void {
+		$order = $this->order();
+		$this->assertFalse( CoolPay_WC_Payment_State::holds_outcome( $order, 'TEST-0007' ) );
+		// A recorded hold for this reference (amount or currency mismatch).
+		$held = array_replace( $order, array( 'status' => 'on-hold', 'mismatch_reference' => 'TEST-0007' ) );
+		$this->assertTrue( CoolPay_WC_Payment_State::holds_outcome( $held, 'TEST-0007' ) );
+		$this->assertDecision( 'ignore', 'replay', CoolPay_WC_Payment_State::decide( $held, $this->event( 'PAID', 'TEST-0007', array( 'amount' => 50000 ) ), self::CONFIG ) );
+		// A recorded duplicate payment.
+		$paid = array_replace( $order, array( 'status' => 'processing', 'paid' => true, 'paid_reference' => 'TEST-0001', 'duplicates' => array( 'TEST-0007' ) ) );
+		$this->assertDecision( 'ignore', 'replay', CoolPay_WC_Payment_State::decide( $paid, $this->event( 'PAID' ), self::CONFIG ) );
+		$this->assertDecision( 'duplicate', 'duplicate_payment', CoolPay_WC_Payment_State::decide( $paid, $this->event( 'PAID', 'TEST-0009' ), self::CONFIG ) );
+		// Claimed but not marked paid: not an outcome (the session stays unsettled until WooCommerce marks it paid).
+		$claimed = array_replace( $order, array( 'paid_reference' => 'TEST-0007', 'unfinished_reference' => 'TEST-0007' ) );
+		$this->assertFalse( CoolPay_WC_Payment_State::holds_outcome( $claimed, 'TEST-0007' ) );
+		$this->assertTrue( CoolPay_WC_Payment_State::holds_outcome( array_replace( $claimed, array( 'paid' => true, 'unfinished_reference' => '' ) ), 'TEST-0007' ) );
+		// WooCommerce saved the paid status, the record of the claim was not saved: finished by the retry, not a replay.
+		$unrecorded = array_replace(
+			$claimed,
+			array(
+				'status'         => 'processing',
+				'paid'           => true,
+				'transaction_id' => 'TEST-0007',
+			)
+		);
+		$this->assertFalse( CoolPay_WC_Payment_State::holds_outcome( $unrecorded, 'TEST-0007' ) );
+		$this->assertDecision( 'complete', 'resume', CoolPay_WC_Payment_State::decide( $unrecorded, $this->event( 'PAID' ), self::CONFIG ) );
+		$this->assertDecision( 'duplicate', 'duplicate_payment', CoolPay_WC_Payment_State::decide( $unrecorded, $this->event( 'PAID', 'TEST-0008' ), self::CONFIG ) );
+		$this->assertDecision( 'note', 'late_after_paid', CoolPay_WC_Payment_State::decide( $unrecorded, $this->event( 'EXPIRED', 'TEST-0009' ), self::CONFIG ) );
+	}
+
+	public function test_payment_for_another_order_never_changes_this_one(): void {
+		// The merchant_ref names another order (CoolPay data copied to this order, or a misrouted read).
+		foreach ( array( 'WC-22', 'WC-211', '', null ) as $ref ) {
+			$this->assertDecision( 'ignore', 'other_order', CoolPay_WC_Payment_State::decide( $this->order(), $this->event( 'PAID', 'TEST-0007', array( 'merchant_ref' => $ref ) ), self::CONFIG ) );
+			$this->assertDecision( 'ignore', 'other_order', CoolPay_WC_Payment_State::decide( $this->order( array( 'session_ended' => true ) ), $this->event( 'EXPIRED', 'session-sess-1', array( 'merchant_ref' => $ref ) ), self::CONFIG ) );
+		}
+		// A claim copied from another order is not a claim of this order: the adapter leaves it out.
+		$this->assertNull( CoolPay_WC_Order_Adapter::own_claim( array( 'reference' => 'TEST-0007', 'order_id' => 212, 'merchant_ref' => 'WC-212' ), 213 ) );
+		$this->assertNull( CoolPay_WC_Order_Adapter::own_claim( array( 'reference' => 'TEST-0007', 'order_id' => 213, 'merchant_ref' => 'WC-212' ), 213 ) );
+		$this->assertNull( CoolPay_WC_Order_Adapter::own_claim( array( 'reference' => 'TEST-0007' ), 213 ) );
+		$this->assertNull( CoolPay_WC_Order_Adapter::own_claim( 'TEST-0007', 213 ) );
+		$this->assertSame( 'TEST-0007', CoolPay_WC_Order_Adapter::own_claim( array( 'reference' => 'TEST-0007', 'order_id' => 213, 'merchant_ref' => 'SHOP-213' ), 213 )['reference'] );
 	}
 
 	public function test_late_expired_or_failed_after_paid_never_changes_the_order(): void {
@@ -265,17 +323,15 @@ final class PaymentStateTest extends TestCase {
 	}
 
 	public function test_claimed_payment_not_marked_paid_is_resumed_never_a_replay(): void {
-		// The paid reference and the event key were saved, then WooCommerce's payment step failed.
+		// The claim was saved, then WooCommerce's payment step failed.
 		$claimed = $this->order(
 			array(
 				'paid_reference'       => 'TEST-0007',
 				'unfinished_reference' => 'TEST-0007',
-				'processed'            => array( 'PAID:TEST-0007' ),
 			)
 		);
 		$decision = CoolPay_WC_Payment_State::decide( $claimed, $this->event( 'PAID' ), self::CONFIG );
 		$this->assertDecision( 'complete', 'resume', $decision );
-		$this->assertFalse( $decision['record'], 'the event key is saved already' );
 
 		// Another payment is a duplicate, and expired or failed bills never cancel it.
 		$this->assertDecision( 'duplicate', 'duplicate_payment', CoolPay_WC_Payment_State::decide( $claimed, $this->event( 'PAID', 'TEST-0008' ), self::CONFIG ) );

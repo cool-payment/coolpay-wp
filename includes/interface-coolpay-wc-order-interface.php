@@ -20,9 +20,7 @@ interface CoolPay_WC_Order_Interface {
 	public function get_id();
 
 	/**
-	 * The state for CoolPay_WC_Payment_State::decide(): status, paid (really paid in WooCommerce), paid_reference,
-	 * unfinished_reference (claimed but not marked paid yet), amount, currency (the order's own currency), sessions
-	 * (every CoolPay checkout session of the order, see CoolPay_WC_Sessions), processed, live_payment_review.
+	 * The state for CoolPay_WC_Payment_State::decide() (see there): only the order's own CoolPay data counts.
 	 *
 	 * @return array
 	 */
@@ -62,12 +60,21 @@ interface CoolPay_WC_Order_Interface {
 	public function unfinished_payment();
 
 	/**
-	 * Applies a decision of CoolPay_WC_Payment_State::decide() for an event, and records the event key when the
-	 * decision says so.
+	 * Applies a decision of CoolPay_WC_Payment_State::decide() for an event. Every step is checked in the database and
+	 * safe to run again; a failed write throws, and the order's own record of the outcome is written last.
 	 *
 	 * @param array  $decision Decision.
 	 * @param array  $event    Event (callback body or a payment read from the session).
-	 * @param string $source   `callback` or `status_check`.
+	 * @param string $source   `callback`, `status_check`, or `poll`.
 	 */
 	public function apply( array $decision, array $event, $source );
+
+	/**
+	 * Whether the order, read from the database now, holds the outcome of a payment: paid with that reference, a
+	 * recorded hold, or a recorded duplicate payment. Only then is the payment's session settled.
+	 *
+	 * @param string $reference CoolPay payment reference.
+	 * @return bool
+	 */
+	public function holds_outcome( $reference );
 }

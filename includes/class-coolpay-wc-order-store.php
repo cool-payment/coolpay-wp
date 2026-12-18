@@ -57,7 +57,7 @@ final class CoolPay_WC_Order_Store implements CoolPay_WC_Order_Store_Interface {
 	}
 
 	/**
-	 * The order ID of a merchant_ref, or null.
+	 * The order ID of a merchant_ref, or null: the order whose own CoolPay session has that merchant_ref.
 	 *
 	 * @param string $merchant_ref merchant_ref.
 	 * @return int|null
@@ -67,31 +67,29 @@ final class CoolPay_WC_Order_Store implements CoolPay_WC_Order_Store_Interface {
 		$order_id     = CoolPay_WC_Session_Payload::order_id_from_ref( $merchant_ref, CoolPay_WC_Settings::prefix() );
 		if ( null !== $order_id ) {
 			$order = wc_get_order( $order_id );
-			if ( $order instanceof WC_Order && $merchant_ref === (string) $order->get_meta( CoolPay_WC_Order_Adapter::META_MERCHANT_REF ) ) {
+			if ( $order instanceof WC_Order && in_array( $merchant_ref, CoolPay_WC_Order_Adapter::merchant_refs( $order ), true ) ) {
 				return $order_id;
 			}
 		}
 
 		// The prefix may have changed since the session was created: look the reference up in the order meta.
+		// meta_key/meta_value work on both order storages (the posts table does not take a meta_query).
 		$ids = wc_get_orders(
 			array(
 				'type'       => 'shop_order',
 				'status'     => array_keys( wc_get_order_statuses() ),
 				'limit'      => 5,
 				'return'     => 'ids',
-				'meta_query' => array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- only for a callback whose prefix changed.
-					array(
-						'key'   => CoolPay_WC_Order_Adapter::META_MERCHANT_REF,
-						'value' => $merchant_ref,
-					),
-				),
+				'meta_key'   => CoolPay_WC_Order_Adapter::META_MERCHANT_REF, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- only for a callback whose prefix changed.
+				'meta_value' => $merchant_ref, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- only for a callback whose prefix changed.
 			)
 		);
-		// The database may compare without case: keep only an exact (case-sensitive) match.
+		// The database may compare without case: keep only an exact (case-sensitive) match, on an order whose own
+		// session has that merchant_ref (a copy of the order carries it too, but it is not that copy's).
 		$exact = array();
 		foreach ( $ids as $id ) {
 			$order = wc_get_order( $id );
-			if ( $order instanceof WC_Order && $merchant_ref === (string) $order->get_meta( CoolPay_WC_Order_Adapter::META_MERCHANT_REF ) ) {
+			if ( $order instanceof WC_Order && in_array( $merchant_ref, CoolPay_WC_Order_Adapter::merchant_refs( $order ), true ) ) {
 				$exact[] = (int) $id;
 			}
 		}

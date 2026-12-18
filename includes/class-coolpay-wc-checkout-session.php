@@ -46,7 +46,7 @@ final class CoolPay_WC_Checkout_Session {
 		}
 		if ( '' !== CoolPay_WC_Order_Adapter::unfinished_reference( $order ) ) {
 			// Paid already: only WooCommerce's payment step was not finished (a fault). Finish it now; the customer is
-			// never asked to pay again.
+			// never asked to pay again. Only the order's own claim counts: one copied from another order is ignored.
 			$logger->log( 'warning', sprintf( 'Order %d has a CoolPay payment that is not marked paid yet: it is finished now, no new payment session.', $order->get_id() ) );
 			CoolPay_WC_Plugin::instance()->sync_order( (int) $order->get_id(), 'status_check' );
 			return null;
@@ -163,7 +163,8 @@ final class CoolPay_WC_Checkout_Session {
 	}
 
 	/**
-	 * The session stored with an order, or null.
+	 * The session stored with an order, or null (also when the stored session belongs to another order: CoolPay data
+	 * copied to this order is never reused, the copy gets its own session).
 	 *
 	 * @param WC_Order $order Order.
 	 * @return array|null `id`, `token`, `expires_at`, `amount`, `hash`, `mode`, `attempt`.
@@ -171,7 +172,7 @@ final class CoolPay_WC_Checkout_Session {
 	public static function stored( WC_Order $order ) {
 		$id    = (string) $order->get_meta( CoolPay_WC_Order_Adapter::META_SESSION_ID );
 		$token = (string) $order->get_meta( CoolPay_WC_Order_Adapter::META_SESSION_TOKEN );
-		if ( '' === $id || '' === $token ) {
+		if ( '' === $id || '' === $token || '' === CoolPay_WC_Order_Adapter::own_merchant_ref( $order ) ) {
 			return null;
 		}
 		$attempt = (int) $order->get_meta( CoolPay_WC_Order_Adapter::META_SESSION_ATTEMPT );

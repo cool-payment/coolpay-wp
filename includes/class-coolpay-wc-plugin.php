@@ -113,6 +113,12 @@ final class CoolPay_WC_Plugin {
 		add_action( CoolPay_WC_Poller::HOOK, array( 'CoolPay_WC_Poller', 'run' ) );
 		add_action( 'init', array( 'CoolPay_WC_Poller', 'schedule' ), 20 );
 		add_filter( 'woocommerce_cancel_unpaid_order', array( $this, 'keep_payable_orders' ), 10, 2 );
+		add_action( 'woocommerce_order_status_changed', array( __CLASS__, 'check_returning_order' ), 10, 4 );
+		// CoolPay data belongs to one order: WooCommerce Subscriptions does not copy it to renewal or resubscribe orders
+		// (the plugin ignores copied data anyway; this keeps the copies clean).
+		foreach ( array( 'wc_subscriptions_renewal_order_data', 'wc_subscriptions_resubscribe_order_data', 'wc_subscriptions_subscription_data', 'wcs_renewal_order_meta', 'wcs_resubscribe_order_meta', 'wcs_subscription_meta' ) as $copy ) {
+			add_filter( $copy, array( 'CoolPay_WC_Order_Adapter', 'without_coolpay_meta' ) );
+		}
 		add_filter( 'plugin_action_links_' . plugin_basename( COOLPAY_WC_FILE ), array( $this, 'action_links' ) );
 
 		if ( is_admin() ) {
@@ -284,6 +290,8 @@ final class CoolPay_WC_Plugin {
 		$mode     = CoolPay_WC_Settings::mode();
 		$sessions = CoolPay_WC_Order_Adapter::sessions( $order );
 		if ( array() === $sessions ) {
+			// No CoolPay session of its own (also CoolPay data copied from another order): nothing to read or apply.
+			self::mark_checked( (int) $order_id, $mode );
 			return false;
 		}
 		$profile = 'poll' === $source ? CoolPay_WC_Api::PROFILE_POLL : CoolPay_WC_Api::PROFILE_WEB_READ;
@@ -323,25 +331,69 @@ final class CoolPay_WC_Plugin {
 	}
 
 	/**
-	 * Records when an order was last checked, for the polling order, and takes it out of polling once nothing can
-	 * change any more: it is really paid, or the final status of every session is known and no claimed payment waits
-	 * to be finished.
+	 * Records when an order was last checked (it moves to the back of the polling queue), and takes it out of the
+	 * status-check set once nothing can change any more: it is really paid, the final status of every one of its
+	 * sessions is known, or CoolPay_WC_Poller::MAX_AGE has passed since the latest end time of its sessions. An order
+	 * with a claimed payment that is not marked paid yet never leaves the set.
 	 *
 	 * @param int    $order_id Order ID.
 	 * @param string $mode     Active mode.
 	 */
-	private static function mark_checked( $order_id, $mode ) {
+	public static function mark_checked( $order_id, $mode ) {
 		$order = CoolPay_WC_Order_Store::fresh_order( $order_id );
 		if ( ! $order instanceof WC_Order ) {
 			return;
 		}
-		$unfinished = '' !== CoolPay_WC_Order_Adapter::unfinished_reference( $order );
-		if ( ! $unfinished && ( $order->is_paid() || ! CoolPay_WC_Sessions::any_unsettled( CoolPay_WC_Order_Adapter::sessions( $order ), $mode, time() ) ) ) {
-			$order->delete_meta_data( CoolPay_WC_Order_Adapter::META_LAST_CHECKED );
-		} else {
+		if ( self::stays_in_check_set( $order, $mode, time() ) ) {
 			$order->update_meta_data( CoolPay_WC_Order_Adapter::META_LAST_CHECKED, time() );
+		} else {
+			$order->delete_meta_data( CoolPay_WC_Order_Adapter::META_LAST_CHECKED );
 		}
 		// Only this meta: the order itself may have been changed by another request meanwhile.
+		$order->save_meta_data();
+	}
+
+	/**
+	 * Whether an order belongs in the status-check set (see mark_checked()). The window is bounded by the order's own
+	 * sessions, not by its creation time: a new session for an old order keeps it checked.
+	 *
+	 * @param WC_Order $order Order.
+	 * @param string   $mode  Active mode.
+	 * @param int      $now   Unix time.
+	 * @return bool
+	 */
+	public static function stays_in_check_set( WC_Order $order, $mode, $now ) {
+		if ( '' !== CoolPay_WC_Order_Adapter::unfinished_reference( $order ) ) {
+			return true;
+		}
+		$sessions = CoolPay_WC_Order_Adapter::sessions( $order );
+		return ! CoolPay_WC_Order_Adapter::is_paid_order( $order ) && CoolPay_WC_Sessions::any_unsettled( $sessions, $mode, $now )
+			&& CoolPay_WC_Sessions::latest_end( $sessions ) + CoolPay_WC_Poller::MAX_AGE > $now;
+	}
+
+	/**
+	 * An order that comes back to awaiting payment (staff moved it from on hold or cancelled back to pending) is
+	 * checked again: it goes to the front of the polling queue when its own sessions are still within the window, so
+	 * a payment that arrived meanwhile is applied and an ended order is cancelled again.
+	 *
+	 * @param int      $order_id Order ID.
+	 * @param string   $from     Previous status.
+	 * @param string   $to       New status.
+	 * @param WC_Order $order    Order.
+	 */
+	public static function check_returning_order( $order_id, $from, $to, $order = null ) {
+		if ( ! in_array( $to, array( 'pending', 'failed' ), true ) || in_array( $from, array( 'pending', 'failed' ), true ) ) {
+			return;
+		}
+		$order = $order instanceof WC_Order ? $order : wc_get_order( $order_id );
+		if ( ! $order instanceof WC_Order || 'coolpay' !== $order->get_payment_method() ) {
+			return;
+		}
+		$sessions = CoolPay_WC_Order_Adapter::sessions( $order );
+		if ( array() === $sessions || CoolPay_WC_Order_Adapter::is_paid_order( $order ) || CoolPay_WC_Sessions::latest_end( $sessions ) + CoolPay_WC_Poller::MAX_AGE <= time() ) {
+			return;
+		}
+		$order->update_meta_data( CoolPay_WC_Order_Adapter::META_LAST_CHECKED, 0 );
 		$order->save_meta_data();
 	}
 

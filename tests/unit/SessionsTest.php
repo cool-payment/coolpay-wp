@@ -169,6 +169,38 @@ final class SessionsTest extends TestCase {
 
 		// Already in the list (with its read status), or no current session: the list as it is.
 		$this->assertSame( $merged, CoolPay_WC_Sessions::with_current( $merged, $current ) );
-		$this->assertSame( $list, CoolPay_WC_Sessions::with_current( $list, array( 'id' => '' ) ) );
+		$this->assertSame( CoolPay_WC_Sessions::normalize( $list ), CoolPay_WC_Sessions::with_current( $list, array( 'id' => '' ) ) );
+	}
+
+	public function test_only_sessions_created_on_the_order_are_its_own(): void {
+		$own     = array( 'order_id' => 213, 'merchant_ref' => 'WC-213' ) + $this->session( 'own', 'sandbox', 3600 );
+		$copied  = array( 'order_id' => 212, 'merchant_ref' => 'WC-212' ) + $this->session( 'copied', 'sandbox', 3600 );
+		$renamed = array( 'order_id' => 213, 'merchant_ref' => 'WC-212' ) + $this->session( 'renamed', 'sandbox', 3600 );
+		$legacy  = $this->session( 'legacy', 'sandbox', 3600 );
+		$list    = array( $own, $copied, $renamed, $legacy );
+
+		// Sessions copied from order 212 (or carrying its merchant_ref) never count for order 213.
+		$this->assertSame( array( 'own' ), CoolPay_WC_Sessions::ids( CoolPay_WC_Sessions::owned( $list, 213 ) ) );
+		$this->assertSame( array( 'copied' ), CoolPay_WC_Sessions::ids( CoolPay_WC_Sessions::owned( $list, 212 ) ) );
+		// A session stored before sessions carried their order counts only with the merchant_ref proven to be the order's.
+		$owned = CoolPay_WC_Sessions::owned( $list, 213, 'WC-213' );
+		$this->assertSame( array( 'own', 'legacy' ), CoolPay_WC_Sessions::ids( $owned ) );
+		$this->assertSame( array( 213, 'WC-213' ), array( $owned[1]['order_id'], $owned[1]['merchant_ref'] ) );
+		$this->assertSame( array( 'own' ), CoolPay_WC_Sessions::ids( CoolPay_WC_Sessions::owned( $list, 213, 'WC-212' ) ), 'never a merchant_ref of another order' );
+	}
+
+	public function test_merchant_ref_names_exactly_one_order(): void {
+		$this->assertTrue( CoolPay_WC_Session_Payload::names_order( 'WC-212', 212 ) );
+		$this->assertTrue( CoolPay_WC_Session_Payload::names_order( 'SHOP/2026.212', 212 ), 'any prefix: the prefix may have changed since' );
+		$this->assertTrue( CoolPay_WC_Session_Payload::names_order( '212', 212 ) );
+		foreach ( array( array( 'WC-212', 12 ), array( 'WC-212', 2 ), array( 'WC-212', 2120 ), array( 'WC-1212', 212 ), array( 'WC-212', 213 ), array( '', 212 ), array( 'WC-0', 0 ) ) as $case ) {
+			$this->assertFalse( CoolPay_WC_Session_Payload::names_order( $case[0], $case[1] ), $case[0] . ' / ' . $case[1] );
+		}
+	}
+
+	public function test_check_window_is_bounded_by_the_latest_session_end(): void {
+		$this->assertSame( 0, CoolPay_WC_Sessions::latest_end( array() ) );
+		$list = array( $this->session( 'A', 'sandbox', -86400 ), $this->session( 'B', 'sandbox', 600 ), $this->session( 'C', 'sandbox', -60 ) );
+		$this->assertSame( self::NOW + 600, CoolPay_WC_Sessions::latest_end( $list ) );
 	}
 }
