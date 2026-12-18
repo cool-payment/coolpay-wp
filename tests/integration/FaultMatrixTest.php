@@ -18,6 +18,11 @@ use Automattic\WooCommerce\Utilities\OrderUtil;
 final class FaultMatrixTest extends CoolPay_IT_TestCase {
 
 	/**
+	 * Most runs of one case until the write to fail happens (WooCommerce skips some repeated writes by timing).
+	 */
+	const RUNS = 5;
+
+	/**
 	 * Lines of the report.
 	 *
 	 * @var string[]
@@ -111,9 +116,18 @@ final class FaultMatrixTest extends CoolPay_IT_TestCase {
 				$cells    = array();
 				$attempt1 = array();
 				foreach ( $retries as $retry ) {
-					$case       = $this->run_case( $kind, $first, CoolPay_IT_Fault::target( $writes, $index + 1 ), $retry );
+					// WooCommerce skips some of its own repeated writes depending on timing (a second save of the
+					// order row, cache version bumps): run the case again on a fresh order until the write happens.
+					$runs = 0;
+					do {
+						$case = $this->run_case( $kind, $first, CoolPay_IT_Fault::target( $writes, $index + 1 ), $retry );
+						++$runs;
+					} while ( $case['not_reached'] && $runs < self::RUNS );
+					if ( $runs > 1 && ! $case['not_reached'] ) {
+						$case['info'] = 'write happened on run ' . $runs . ( '' !== $case['info'] ? ', ' . $case['info'] : '' );
+					}
 					$attempt1[] = $case['attempt1'];
-					$cells[]  = ( array() === $case['problems'] ? 'converged' : '**FAILED**: ' . implode( '; ', $case['problems'] ) ) . ( '' !== $case['info'] ? ' (' . $case['info'] . ')' : '' );
+					$cells[]    = ( array() === $case['problems'] ? 'converged' : '**FAILED**: ' . implode( '; ', $case['problems'] ) . ( $case['not_reached'] ? ' in ' . $runs . ' runs' : '' ) ) . ( '' !== $case['info'] ? ' (' . $case['info'] . ')' : '' );
 					foreach ( $case['problems'] as $problem ) {
 						$problems[] = sprintf( '%s, first by %s, write %d (%s) failed, retry by %s: %s', $kind, $first, $index + 1, $what, $retry, $problem );
 					}
@@ -263,10 +277,11 @@ final class FaultMatrixTest extends CoolPay_IT_TestCase {
 		$stock_fix    = wc_get_product( self::$product_id );
 		wc_update_product_stock( $stock_fix, 100, 'set' );
 		return array(
-			'writes'   => $writes,
-			'attempt1' => $attempt1,
-			'problems' => $problems,
-			'info'     => implode( ', ', $info ),
+			'writes'      => $writes,
+			'attempt1'    => $attempt1,
+			'problems'    => $problems,
+			'info'        => implode( ', ', $info ),
+			'not_reached' => null !== $fail_at && '' === $this->fault->failed,
 		);
 	}
 
