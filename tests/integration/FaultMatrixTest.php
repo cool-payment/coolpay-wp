@@ -23,6 +23,11 @@ final class FaultMatrixTest extends CoolPay_IT_TestCase {
 	const RUNS = 5;
 
 	/**
+	 * Clean runs per first path; the shortest write list is used.
+	 */
+	const CLEAN_RUNS = 3;
+
+	/**
 	 * Lines of the report.
 	 *
 	 * @var string[]
@@ -120,13 +125,22 @@ final class FaultMatrixTest extends CoolPay_IT_TestCase {
 		$problems       = array();
 		self::$report[] = sprintf( '## %s (%s)', ucfirst( $kind ), self::storage() );
 		foreach ( array( 'callback', 'poll' ) as $first ) {
-			$clean = $this->run_case( $kind, $first, null, 'callback' );
-			foreach ( $clean['problems'] as $problem ) {
-				$problems[] = sprintf( '%s, first by %s, no fault: %s', $kind, $first, $problem );
+			// The write list of the shortest of a few clean runs: when a second passes during an attempt, WooCommerce
+			// saves the order row once more (the same write as an earlier one), so a longer list can name a write
+			// that the next runs do not make.
+			$clean  = null;
+			$counts = array();
+			for ( $run = 0; $run < self::CLEAN_RUNS; $run++ ) {
+				$case = $this->run_case( $kind, $first, null, 'callback' );
+				foreach ( $case['problems'] as $problem ) {
+					$problems[] = sprintf( '%s, first by %s, no fault: %s', $kind, $first, $problem );
+				}
+				$counts[] = count( $case['writes'] );
+				$clean    = null === $clean || count( $case['writes'] ) < count( $clean['writes'] ) ? $case : $clean;
 			}
 			$writes         = $clean['writes'];
 			self::$report[] = '';
-			self::$report[] = sprintf( '### First attempt by %s: %d writes under the order lock (no fault: %s)', $first, count( $writes ), $clean['attempt1'] );
+			self::$report[] = sprintf( '### First attempt by %s: %d writes under the order lock (no fault: %s; clean runs made %s writes)', $first, count( $writes ), $clean['attempt1'], implode( '/', $counts ) );
 			self::$report[] = '';
 			self::$report[] = '| # | write that failed once | attempt 1 | retry by ' . implode( ' | retry by ', $retries ) . ' |';
 			self::$report[] = '|---|---|---|' . str_repeat( '---|', count( $retries ) );
