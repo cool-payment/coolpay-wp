@@ -12,6 +12,10 @@
          processIsolation="false"
          failOnRisky="true"
          failOnWarning="true">
+    <php>
+        <!-- The suite peaks near 280 MB (FaultMatrixTest); at PHP's default 128M it dies with a fatal error mid-run. -->
+        <ini name="memory_limit" value="512M"/>
+    </php>
     <testsuites>
         <testsuite name="integration">
             <directory suffix="Test.php">tests/integration</directory>
