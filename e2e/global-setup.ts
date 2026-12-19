@@ -30,6 +30,14 @@ export default async function globalSetup(): Promise<void> {
       throw new Error(`WordPress admin sign-in failed: HTTP ${response.status()}`);
     }
     await save(WP_ADMIN_STATE, state);
+
+    // The store owner opens the CoolPay settings once, as after installing: that fills the method list cache
+    // (one hour), from which payment notes take the method's name ("BCA Virtual Account"). A callback never calls
+    // CoolPay, so without it a note shows the method code.
+    const settings = await wp.get('/wp-admin/admin.php?page=wc-settings&tab=checkout&section=coolpay');
+    if (!settings.ok() || !(await settings.text()).includes('woocommerce_coolpay_mode')) {
+      throw new Error(`CoolPay settings page did not open: HTTP ${settings.status()}`);
+    }
   } finally {
     await wp.dispose();
   }
