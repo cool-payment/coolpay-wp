@@ -2,6 +2,14 @@
 
 All notable changes to CoolPay for WooCommerce. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.0.1] - 2026-12-20
+
+### Changed
+
+- The bundled CoolPay PHP library moves to 1.0.1, now named `cool-payment/coolpay-php` after the GitHub organization;
+  its code is the same apart from the version in the `User-Agent`. The plugin's own Composer name is now
+  `cool-payment/coolpay-for-woocommerce`.
+
 ## [1.0.0] - 2026-12-19
 
 ### Added

@@ -16,7 +16,7 @@
 # only Composer's autoloader and that package, and the autoloader may only point into the library's src/ (no
 # autoload files). The library repository may be at a later commit; the build stops only when it does not have the
 # pinned one.
-# To move to a newer library: update the pin, run `composer update coolpay-id/coolpay-php`, test, commit.
+# To move to a newer library: update the pin, run `composer update cool-payment/coolpay-php`, test, commit.
 #
 # The zip names the commit it was built from (the root reference in vendor/composer/installed.php equals
 # `git rev-parse HEAD`), so the build refuses a working tree with uncommitted or untracked changes. No file in the zip
@@ -77,8 +77,8 @@ cp "${ROOT}/composer.json" "${ROOT}/composer.lock" "${STAGE}/"
 mkdir -p "${BUILD}/coolpay-php"
 PIN="$("${PHP}" -r '$c = json_decode((string) file_get_contents($argv[1]), true); echo (string) ($c["extra"]["coolpay-php"]["commit"] ?? "");' "${ROOT}/composer.json")"
 [[ "${PIN}" =~ ^[0-9a-f]{40}$ ]] || { echo "composer.json has no full extra.coolpay-php.commit" >&2; exit 1; }
-LOCKED="$("${PHP}" -r '$l = json_decode((string) file_get_contents($argv[1]), true); foreach ($l["packages"] as $p) { if ($p["name"] === "coolpay-id/coolpay-php") { echo (string) ($p["dist"]["reference"] ?? ""); } }' "${ROOT}/composer.lock")"
-[[ "${LOCKED}" == "${PIN}" ]] || { echo "composer.lock has coolpay-php ${LOCKED:-none}, the pin is ${PIN}: run composer update coolpay-id/coolpay-php" >&2; exit 1; }
+LOCKED="$("${PHP}" -r '$l = json_decode((string) file_get_contents($argv[1]), true); foreach ($l["packages"] as $p) { if ($p["name"] === "cool-payment/coolpay-php") { echo (string) ($p["dist"]["reference"] ?? ""); } }' "${ROOT}/composer.lock")"
+[[ "${LOCKED}" == "${PIN}" ]] || { echo "composer.lock has coolpay-php ${LOCKED:-none}, the pin is ${PIN}: run composer update cool-payment/coolpay-php" >&2; exit 1; }
 git -C "${SDK}" rev-parse --git-dir >/dev/null 2>&1 || { echo "${SDK} is not a git repository: cannot take the pinned coolpay-php commit" >&2; exit 1; }
 git -C "${SDK}" cat-file -e "${PIN}^{commit}" 2>/dev/null || { echo "${SDK} does not have the pinned coolpay-php commit ${PIN}: fetch it, or update the pin" >&2; exit 1; }
 git -C "${SDK}" archive --format=tar "${PIN}" | tar -x -C "${BUILD}/coolpay-php"
@@ -100,25 +100,25 @@ BUILT_FROM="$("${PHP}" -r '$i = require $argv[1]; echo (string) ($i["root"]["ref
 PINNED_COPY="${BUILD}/coolpay-php-pinned"
 mkdir -p "${PINNED_COPY}"
 git -C "${SDK}" archive --format=tar "${PIN}" | tar -x -C "${PINNED_COPY}"
-VENDORED="${STAGE}/vendor/coolpay-id/coolpay-php"
+VENDORED="${STAGE}/vendor/cool-payment/coolpay-php"
 if ! diff -r "${PINNED_COPY}" "${VENDORED}" >/dev/null; then
-  echo "vendor/coolpay-id/coolpay-php differs from coolpay-php ${PIN}:" >&2
+  echo "vendor/cool-payment/coolpay-php differs from coolpay-php ${PIN}:" >&2
   diff -rq "${PINNED_COPY}" "${VENDORED}" | sed "s#${BUILD}/##g" >&2 || true
   exit 1
 fi
 
 # vendor/ holds only Composer's autoloader and the library package, and the autoloader only points into its src/.
 listing() { (cd "$1" && LC_ALL=C ls -A | tr '\n' ' '); }
-[[ "$(listing "${STAGE}/vendor")" == "autoload.php composer coolpay-id " ]] \
+[[ "$(listing "${STAGE}/vendor")" == "autoload.php composer cool-payment " ]] \
   || { echo "vendor/ has unexpected entries: $(listing "${STAGE}/vendor")" >&2; exit 1; }
-[[ "$(listing "${STAGE}/vendor/coolpay-id")" == "coolpay-php " ]] \
-  || { echo "vendor/coolpay-id/ has unexpected entries: $(listing "${STAGE}/vendor/coolpay-id")" >&2; exit 1; }
+[[ "$(listing "${STAGE}/vendor/cool-payment")" == "coolpay-php " ]] \
+  || { echo "vendor/cool-payment/ has unexpected entries: $(listing "${STAGE}/vendor/cool-payment")" >&2; exit 1; }
 COMPOSER_FILES="ClassLoader.php InstalledVersions.php LICENSE autoload_classmap.php autoload_namespaces.php autoload_psr4.php autoload_real.php autoload_static.php installed.json installed.php platform_check.php "
 [[ "$(listing "${STAGE}/vendor/composer")" == "${COMPOSER_FILES}" ]] \
   || { echo "vendor/composer/ has unexpected entries: $(listing "${STAGE}/vendor/composer")" >&2; exit 1; }
 "${PHP}" -r '
   $vendor = $argv[1];
-  $src    = $vendor . "/coolpay-id/coolpay-php/src/";
+  $src    = $vendor . "/cool-payment/coolpay-php/src/";
   $fail   = function ($why) { fwrite(STDERR, "vendor autoloader: " . $why . "\n"); exit(1); };
   foreach (require $vendor . "/composer/autoload_classmap.php" as $class => $file) {
     $real = realpath($file);

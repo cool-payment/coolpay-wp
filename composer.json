@@ -1,5 +1,5 @@
 {
-    "name": "coolpay-id/coolpay-for-woocommerce",
+    "name": "cool-payment/coolpay-for-woocommerce",
     "description": "CoolPay for WooCommerce: accept QRIS and Virtual Account payments through the CoolPay payment popup.",
     "type": "wordpress-plugin",
     "license": "GPL-2.0-or-later",
@@ -18,7 +18,7 @@
     ],
     "require": {
         "php": ">=7.4",
-        "coolpay-id/coolpay-php": "*@dev"
+        "cool-payment/coolpay-php": "*@dev"
     },
     "require-dev": {
         "dealerdirect/phpcodesniffer-composer-installer": "^1.0",
@@ -38,7 +38,7 @@
     },
     "extra": {
         "coolpay-php": {
-            "commit": "ecb5568388ec829a77f52c038764da32703daff0",
+            "commit": "7dacd4642a8a9c5a0a12b2bfd316006892dba6b9",
             "note": "The coolpay-php commit the release zip bundles. bin/build-zip.sh takes the library package from exactly this commit with git archive (../coolpay-php may be at a later commit, but must have this one) and stops when the bundled package differs from it in any file."
         }
     },

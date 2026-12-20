@@ -186,7 +186,7 @@ bin/build-zip.sh                 # dist/coolpay-for-woocommerce-<versi>.zip
 
 Zip rilis membawa tepat commit `coolpay-php` yang tercatat di `composer.json` (`extra.coolpay-php.commit`, sama dengan `composer.lock`).
 
-`bin/build-zip.sh` mengambil paket library dari commit itu dengan `git archive`, bukan dari working tree. Lalu skrip membandingkan seluruh folder `vendor/coolpay-id/coolpay-php` dengan commit itu. Build berhenti jika:
+`bin/build-zip.sh` mengambil paket library dari commit itu dengan `git archive`, bukan dari working tree. Lalu skrip membandingkan seluruh folder `vendor/cool-payment/coolpay-php` dengan commit itu. Build berhenti jika:
 
 - ada file yang berbeda, hilang, atau tambahan,
 - `vendor/` berisi selain autoloader Composer dan paket itu,
@@ -196,7 +196,7 @@ Zip rilis membawa tepat commit `coolpay-php` yang tercatat di `composer.json` (`
 - commit yang tercatat di zip (`vendor/composer/installed.php`) bukan `git rev-parse HEAD`,
 - ada file di zip yang memuat path build, `/home/`, atau `/tmp/`.
 
-Perintah Composer bisa diganti lewat `COMPOSER_CMD` (bukan `COMPOSER`, yang dibaca Composer sebagai nama file `composer.json`). `../coolpay-php` boleh berada di commit yang lebih baru. Untuk pindah ke versi library yang lebih baru: ubah commit tersebut, jalankan `composer update coolpay-id/coolpay-php`, uji, lalu commit.
+Perintah Composer bisa diganti lewat `COMPOSER_CMD` (bukan `COMPOSER`, yang dibaca Composer sebagai nama file `composer.json`). `../coolpay-php` boleh berada di commit yang lebih baru. Untuk pindah ke versi library yang lebih baru: ubah commit tersebut, jalankan `composer update cool-payment/coolpay-php`, uji, lalu commit.
 
 Uji end-to-end (Playwright) ada di folder `e2e/`. Tes berjalan terhadap situs WordPress lokal dan sandbox CoolPay:
 
@@ -224,6 +224,6 @@ define( 'COOLPAY_JS_BASE', 'https://coolpay.id' );
 
 ## Lisensi
 
-GPL-2.0-or-later. Library `coolpay-id/coolpay-php` di folder `vendor/` berlisensi MIT.
+GPL-2.0-or-later. Library `cool-payment/coolpay-php` di folder `vendor/` berlisensi MIT.
 
 Hak cipta PT Hobicode Teknologi Indonesia.

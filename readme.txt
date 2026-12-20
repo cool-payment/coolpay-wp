@@ -4,7 +4,7 @@ Tags: payment gateway, qris, virtual account, indonesia, rupiah
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.0.0
+Stable tag: 1.0.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -116,10 +116,16 @@ The plugin bundles the CoolPay PHP library (the exact commit is recorded in `com
 
 == Changelog ==
 
+= 1.0.1 =
+* The bundled CoolPay PHP library moves to 1.0.1 (now named cool-payment/coolpay-php). No change in how the plugin works.
+
 = 1.0.0 =
 * First release: CoolPay payment popup for classic and block checkout, test and live key pairs with a mode selector, signed callbacks checked against every saved callback secret, all payment sessions of an order tracked, fallback status check, HPOS support, Indonesian translation.
 
 == Upgrade Notice ==
+
+= 1.0.1 =
+Bundles CoolPay PHP library 1.0.1. No change in behaviour.
 
 = 1.0.0 =
 First release.
