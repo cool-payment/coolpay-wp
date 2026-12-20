@@ -444,7 +444,7 @@ class CoolPay_WC_Gateway extends WC_Payment_Gateway {
 							<label class="coolpay-wc-clear-secret"><input type="checkbox" name="<?php echo esc_attr( $field_key . '_clear' ); ?>" value="1" /> <?php esc_html_e( 'Delete', 'coolpay-for-woocommerce' ); ?></label>
 						</p>
 					<?php endif; ?>
-					<?php echo $this->get_description_html( $data ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped by WooCommerce. ?>
+					<?php echo wp_kses_post( $this->get_description_html( $data ) ); ?>
 				</fieldset>
 			</td>
 		</tr>

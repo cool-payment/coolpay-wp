@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds the release zip: dist/coolpay-for-woocommerce-<version>.zip
 #
-# The plugin files plus vendor/ (the CoolPay PHP library, no dev packages, optimized autoloader). Tests, e2e,
+# The plugin files plus vendor/ (the CoolPay PHP library, no dev packages, optimized autoloader) and the composer.json
+# that describes it. Tests, e2e,
 # tooling and docs for developers are left out.
 #
 # Environment:
@@ -89,7 +90,8 @@ echo "coolpay-php: ${PIN} (pinned; library repository HEAD $(git -C "${SDK}" rev
   COMPOSER_MIRROR_PATH_REPOS=1 ${COMPOSER_CMD} install --no-dev --optimize-autoloader --classmap-authoritative \
     --no-interaction --no-progress --prefer-dist --quiet
 )
-rm -f "${STAGE}/composer.lock" "${STAGE}/composer.json"
+# composer.json stays in the zip so vendor/ can be traced to its source (wordpress.org Plugin Check asks for it).
+rm -f "${STAGE}/composer.lock"
 
 # The zip names the commit it was built from: Composer records the root package's git commit in installed.php.
 BUILT_FROM="$("${PHP}" -r '$i = require $argv[1]; echo (string) ($i["root"]["reference"] ?? "");' "${STAGE}/vendor/composer/installed.php")"

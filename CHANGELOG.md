@@ -2,6 +2,15 @@
 
 All notable changes to CoolPay for WooCommerce. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
 
+## [1.0.2] - 2026-12-20
+
+### Changed
+
+- `Plugin URI` points to https://github.com/cool-payment/coolpay-wp; it was the same as `Author URI`, which
+  wordpress.org refuses.
+- The release zip includes `composer.json`, so the bundled `vendor/` folder can be traced to its source.
+- The settings field description is escaped with `wp_kses_post()` where it is printed. The output is the same.
+
 ## [1.0.1] - 2026-12-20
 
 ### Changed
