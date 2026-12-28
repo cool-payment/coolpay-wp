@@ -171,6 +171,16 @@ Aktifkan **Log debug**, ulangi langkahnya, lalu buka WooCommerce, Status, Log da
 
 - `do_action( 'coolpay_duplicate_payment', WC_Order $order, array $event )`: pembayaran kedua untuk pesanan yang sudah dibayar. Hook ini berjalan sekali per pembayaran, saat pembayaran itu tercatat di pesanan.
 
+## Pakai AI?
+
+Plugin ini dipasang tanpa coding. Kalau Anda mengubah toko dengan bantuan asisten AI coding seperti Claude Code, Codex, atau Cursor, pasang skill CoolPay di folder proyek Anda. Dengan skill ini, AI tahu cara kerja CoolPay dan tidak menulis ulang yang sudah dikerjakan plugin ini.
+
+```bash
+npx skills add cool-payment/skills
+```
+
+Panduan lengkap: [coolpay.id/docs/ai-coding](https://coolpay.id/docs/ai-coding).
+
 ## Pengembangan
 
 ```bash
